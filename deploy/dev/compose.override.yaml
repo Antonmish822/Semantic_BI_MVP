@@ -50,7 +50,6 @@ services:
     image: semantic-bi-dev/ontology:${DEV_RELEASE_SHA:?Set DEV_RELEASE_SHA}
     environment:
       ONTOLOGY_AUTO_PUBLISH_BUILTINS: '0'
-      ONTOLOGY_ADMIN_TOKEN: ''
     volumes: !override [ontologies:/app/ontologies]
     networks: !override [rdf_store, ontology_internal, dev_egress]
 
@@ -61,7 +60,6 @@ services:
     image: semantic-bi-dev/agent:${DEV_RELEASE_SHA:?Set DEV_RELEASE_SHA}
     environment:
       AGENT_CORS_ALLOW_ORIGINS: https://dev.semantixpulse.ru
-      ONTOLOGY_ADMIN_TOKEN: ''
     networks: !override [rdf_store, agent_internal, dev_egress]
 
   mcp-graphdb:
