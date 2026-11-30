@@ -63,6 +63,7 @@ services:
       AUTH_PORT: "8092"
       AUTH_REDIS_URL: redis://auth-redis:6379/0
       AUTH_INTERNAL_SECRET: ${AUTH_INTERNAL_SECRET:-local-auth-disabled-secret}
+      DASHBOARD_INTERNAL_SECRET: ""
       RDF_URL: ""
       RDF_USERNAME: ""
       RDF_PASSWORD: ""
@@ -108,6 +109,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    volumes:
+      - dashboard_releases:/app/dashboard-releases:ro
     env_file:
       - ${CRM_MONITOR_ENV_FILE:-.env}
     environment:
@@ -118,6 +121,7 @@ services:
       YANDEX_CLIENT_SECRET: ""
       YANDEX_REDIRECT_URI: ""
       AUTH_INTERNAL_SECRET: ""
+      DASHBOARD_INTERNAL_SECRET: ""
       POLZA_API_KEY: ""
       ONTOLOGY_ADMIN_TOKEN: ""
     healthcheck:
@@ -142,6 +146,7 @@ services:
       - /tmp
     volumes:
       - ./ontologies:/app/ontologies:rw
+      - dashboard_releases:/app/dashboard-releases
     env_file:
       - ${CRM_MONITOR_ENV_FILE:-.env}
     environment:
@@ -203,6 +208,7 @@ services:
       YANDEX_TOKEN_URL: ""
       YANDEX_PROFILE_URL: ""
       AUTH_INTERNAL_SECRET: ""
+      DASHBOARD_INTERNAL_SECRET: ""
     command: ["python", "backend/agent_service.py"]
     depends_on:
       - mcp-graphdb
@@ -238,6 +244,7 @@ services:
       YANDEX_TOKEN_URL: ""
       YANDEX_PROFILE_URL: ""
       AUTH_INTERNAL_SECRET: ""
+      DASHBOARD_INTERNAL_SECRET: ""
     command: ["python", "-m", "mcp.mcp_server"]
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -263,3 +270,4 @@ volumes:
   profile_logs:
   published_queries:
   auth_sessions:
+  dashboard_releases:

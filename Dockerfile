@@ -79,7 +79,7 @@ COPY backend/ontology_assistant.py ./backend/ontology_assistant.py
 COPY backend/queries ./backend/queries
 COPY backend/resources ./backend/resources
 COPY backend/rules ./backend/rules
-RUN install -d -o 10001 -g 10001 -m 0700 /app/ontologies /app/logs
+RUN install -d -o 10001 -g 10001 -m 0700 /app/ontologies /app/logs /app/dashboard-releases
 USER 10001:10001
 EXPOSE 8094
 CMD ["uvicorn", "services.ontology.app:app", "--host", "0.0.0.0", "--port", "8094", "--no-access-log"]
@@ -97,7 +97,7 @@ COPY backend/common ./backend/common
 COPY backend/queries ./backend/queries
 COPY backend/resources ./backend/resources
 COPY backend/rules ./backend/rules
-RUN install -d -o 10001 -g 10001 -m 0700 /app/logs
+RUN install -d -o 10001 -g 10001 -m 0700 /app/logs /app/dashboard-releases
 USER 10001:10001
 EXPOSE 8093
 CMD ["uvicorn", "services.analytics.app:app", "--host", "0.0.0.0", "--port", "8093", "--no-access-log"]

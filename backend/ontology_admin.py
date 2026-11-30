@@ -22,6 +22,8 @@ from rdflib import Graph, Literal, OWL, URIRef
 from rdflib.compare import isomorphic, to_canonical_graph
 from rdflib.namespace import XSD
 
+from common.dashboard_releases import DASHBOARD_CLASS_PREFIX, DASHBOARD_SLUG_PREFIX
+
 MAX_TTL_BYTES = 256 * 1024
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FILE_LOCK = threading.RLock()
@@ -305,6 +307,7 @@ def restore_quarantined(directory: Path, operation_id: str, store: object) -> di
                 backup_graph=Graph().parse(data=backup_bytes,format="turtle")
                 if _rdf_fingerprint(backup_graph)!=graph_fingerprint:
                     raise OntologyError(409,"Снимок графа в карантине не совпадает с исходным fingerprint")
+                _guard_dashboard_publication(slug, backup_graph)
                 from ontology import list_published_ontologies, describe_ontology
                 existing=any(row["slug"]==slug for row in list_published_ontologies(store))
                 if existing:
@@ -467,6 +470,21 @@ def read_ontology(directory: Path, slug: str) -> tuple[str, str]:
     return text, hashlib.sha256(raw).hexdigest()
 
 
+def _guard_dashboard_publication(slug: str, graph: Graph) -> None:
+    if slug.startswith(DASHBOARD_SLUG_PREFIX) or any(
+            str(subject).startswith(DASHBOARD_CLASS_PREFIX) for subject in graph.subjects()):
+        raise OntologyError(409, "Эта онтология активируется через профиль дашборда")
+
+
+@contextmanager
+def checked_ontology_revision(directory: Path, slug: str, expected_sha: str):
+    with FILE_LOCK, _process_lock(directory, ".ontology-files.lock"):
+        text, actual_sha = read_ontology(directory, slug)
+        if not hmac.compare_digest(actual_sha, expected_sha):
+            raise OntologyError(409, "Сохранённая ревизия изменилась. Откройте файл заново")
+        yield text
+
+
 def graph_store_url(base_url: str, repository: str, uri: str) -> str:
     return (f"{base_url.rstrip('/')}/repositories/{quote(repository, safe='')}/rdf-graphs/service"
             f"?graph={quote(uri, safe='')}")
@@ -515,6 +533,8 @@ def publish_builtin_if_missing(directory: Path, builtin_file: Path, store: objec
 
 
 def _publish_locked(directory: Path, slug: str, store: object, expected_sha256: str | None = None) -> dict[str, object]:
+    if slug.startswith(DASHBOARD_SLUG_PREFIX):
+        raise OntologyError(409, "Эта онтология активируется через профиль дашборда")
     backend = getattr(store, "backend")
     if backend != "graphdb":
         raise OntologyError(501, "Публикация онтологий поддерживается только при RDF_BACKEND=graphdb")
@@ -539,6 +559,7 @@ def _publish_locked(directory: Path, slug: str, store: object, expected_sha256: 
     except FileNotFoundError as exc:
         raise OntologyError(404, "Файл не найден") from exc
     file_graph = parse_ttl(file_text, slug)
+    _guard_dashboard_publication(slug, file_graph)
     uri = ontology_uri(slug)
     url = graph_store_url(getattr(store, "base_url"), getattr(store, "repository"), uri)
     try:

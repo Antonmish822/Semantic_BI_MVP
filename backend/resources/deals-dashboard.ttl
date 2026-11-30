@@ -1,0 +1,7 @@
+@prefix b24: <https://example.org/bitrix24#> .
+@prefix dash: <urn:crm-pulse:dashboard:> .
+
+dash:standard-deals a dash:DealsProfile ;
+    dash:dealUniverseClass b24:Deal ;
+    dash:activeDealClass b24:ActiveDeal .
+

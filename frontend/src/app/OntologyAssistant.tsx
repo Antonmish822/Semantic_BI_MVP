@@ -11,6 +11,12 @@ const tasks = [
   ['Оценить влияние', 'Оцени предварительное влияние текущих правил на типы ресурсов. Используй только агрегаты и укажи ограничения прогноза.'],
 ];
 const unavailable = 'Задайте POLZA_API_KEY в окружении сервера; редактор останется доступен.';
+const dashboardTask = ['Класс для «Пульса сделок»',
+  'Предложи класс активных сделок для профиля «Пульс сделок». Используй именованный owl:Class в urn:crm-pulse:dashboard-class:, rdfs:subClassOf b24:Deal, одну метку на русском и owl:equivalentClass с owl:intersectionOf из b24:Deal и ограничений owl:hasValue для stageSemantic и, если задан код, stageCode. Для сделок в работе укажи stageSemantic "P". Используй конкретные значения без шаблонных переменных. Сохрани URI текущей онтологии.'];
+const redDealTask = ['Правило красных сделок',
+  'Предложи правило красных сделок по дате последней активности в карточке. В полном TTL сохрани текущий owl:Ontology и существующие классы. Добавь именованный ресурс в urn:crm-pulse:dashboard-class: с rdfs:label и типом dash:RollingDealInactivity (dash: — <urn:crm-pulse:dashboard:>). Задай ровно по одному целому значению dash:minAgeDays (0–365) и dash:inactivityDays (1–365). Если в запросе нет порогов, предложи 7 и 7. b24:lastActivityTime используется автоматически. Не создавай новый класс сделок для этого правила. Правило выбирается в панели выпуска.'];
+const activityTask = ['Правило по CRM Activity',
+  'Предложи правило красных сделок по записям CRM Activity. Используй dash:ActivityDealInactivity с целыми dash:minAgeDays и dash:inactivityDays, строковыми dash:eventKind и dash:linkMode и логическим dash:completedOnly. По умолчанию предложи возраст и простой по 7 суток, завершённые звонки или встречи по любой из двух связей со сделкой. Сохрани текущий owl:Ontology и существующие классы.'];
 
 function SuggestionCard({ result, apply, fix, recalculate, blocked }: {
   result: Suggestion; apply: () => void; fix: () => void; recalculate: () => void; blocked: boolean;
@@ -60,6 +66,7 @@ export function OntologyAssistant({ token, context, config, unavailableConfig, n
   const [error, setError] = useState('');
   const [blocked, setBlocked] = useState(false);
   const host = useRef<HTMLDivElement>(null);
+  const promptInput = useRef<HTMLTextAreaElement>(null);
   const request = useRef<AbortController | null>(null);
   const application = useRef<AbortController | null>(null);
   const latest = useRef({ context, editorBusy });
@@ -158,7 +165,7 @@ export function OntologyAssistant({ token, context, config, unavailableConfig, n
         </div>
         <div className="assistant-composer">
           <label htmlFor="assistant-prompt">Задача помощнику</label>
-          <textarea id="assistant-prompt" rows={4} maxLength={8000} value={prompt}
+          <textarea ref={promptInput} id="assistant-prompt" rows={4} maxLength={8000} value={prompt}
             placeholder="Например: проверьте, безопасно ли классифицировать сделки по categoryCode"
             onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -173,8 +180,11 @@ export function OntologyAssistant({ token, context, config, unavailableConfig, n
         </div>
       </div>
       <aside className="assistant-quick-tasks"><h3>Быстрые задачи</h3>
-        {tasks.map(([title, task]) => <button key={title} type="button" data-prompt={task} className="secondary-button"
-          disabled={working} onClick={() => { setPrompt(task); void ask(task); }}>{title}</button>)}
+        {(context.slug.startsWith('dashboard-') ? [...tasks, dashboardTask, redDealTask, activityTask] : tasks).map(([title, task]) => <button key={title} type="button" data-prompt={task} className="secondary-button"
+          disabled={working} onClick={() => {
+            setPrompt(task);
+            promptInput.current?.focus();
+          }}>{title}</button>)}
       </aside>
     </div>
   </section>;

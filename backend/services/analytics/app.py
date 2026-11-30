@@ -1,11 +1,20 @@
-"""HTTP API for the legacy dashboard's nine analytics endpoints."""
+"""HTTP API for dashboard analytics and block schemas."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import logging
+import os
+import sqlite3
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
+from rdflib.exceptions import ParserError
 
+from services.analytics.activity_coverage import coverage_revision, read_activity_coverage
+from services.analytics.classified_deals import BLOCK_IDS, read_classified_deals
+from services.analytics.dashboard_schema import effective_deals_profile, load_deals_profile
+from services.analytics.deal_classification import VALUE_CODE
+from services.analytics.deal_risk import ActivityInactivity
 from services.analytics.domain import (
     GRAPH_QUERY_EXCEPTIONS,
     create_store_client,
@@ -22,6 +31,7 @@ from services.analytics.domain import (
 )
 
 app = FastAPI(title="Semantic BI Analytics", docs_url=None, redoc_url=None)
+logger = logging.getLogger(__name__)
 
 
 def _valid_category(category: str, *, funnel: bool = False) -> bool:
@@ -162,3 +172,60 @@ def view_state(page: str = "deals", project: str = "all", category: str = "all",
                              "default_filters": {}, "layout_mode": "ontology-driven"},
             "metrics": {}, "categories": [], "error": "Не удалось получить адаптивное состояние вида",
         }, status_code=200)
+
+
+@app.get("/api/dashboard-schema")
+def dashboard_schema(page: str = "deals"):
+    if not _dashboard_schema_enabled():
+        return _unavailable("Схема дашборда отключена", status=404)
+    if page != "deals":
+        return _bad_filter("Неизвестная страница для схемы дашборда")
+    try:
+        profile = effective_deals_profile(create_store_client, load_deals_profile)
+        if profile.active_deal and create_store_client().backend != "graphdb":
+            return _unavailable("Пользовательская классификация требует GraphDB", status=503)
+        return profile.schema
+    except (OSError, ValueError, SyntaxError, ParserError, sqlite3.Error):
+        logger.exception("Invalid deals dashboard profile")
+        return _unavailable("Стандартная схема сделок недоступна", status=503)
+
+
+def _dashboard_schema_enabled() -> bool:
+    return os.environ.get("DASHBOARD_SCHEMA_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+@app.get("/api/dashboard-blocks/{block_id}")
+def dashboard_block(block_id: str, generation: str, project: str = "all", as_of: str | None = None,
+                    coverage_rev: str | None = None):
+    if not _dashboard_schema_enabled() or block_id not in BLOCK_IDS:
+        return _unavailable("Блок дашборда недоступен", status=404)
+    if not VALUE_CODE.fullmatch(project):
+        return _bad_filter("Некорректный код воронки")
+    now = datetime.now(timezone.utc)
+    try:
+        evaluated_at = datetime.fromisoformat(as_of.replace("Z", "+00:00")) if as_of else now
+        if evaluated_at.utcoffset() != timedelta(0) or not now - timedelta(minutes=5) <= evaluated_at <= now:
+            return _bad_filter("Момент расчёта должен быть указан в UTC за последние пять минут")
+    except ValueError:
+        return _bad_filter("Некорректный момент расчёта")
+
+    try:
+        profile = effective_deals_profile(create_store_client, load_deals_profile)
+        if not profile.active_deal or generation != profile.schema["generation"]:
+            return _unavailable("Схема сделок изменилась. Обновите страницу", status=409)
+        store = create_store_client()
+        store.timeout = min(store.timeout, 8.0)
+        coverage = None
+        if isinstance(profile.red_rule, ActivityInactivity) and block_id != "deals.activity_distribution":
+            coverage = read_activity_coverage(store, now)
+            if block_id == "deals.red_deals":
+                if not as_of or coverage_rev != coverage_revision(coverage):
+                    return _unavailable("Срез истории активностей изменился. Обновите данные.", status=409)
+            elif not as_of and coverage:
+                evaluated_at = coverage.evaluation_time(now)
+        return read_classified_deals(store, profile.active_deal, block_id, project, evaluated_at,
+                                     red_rule=profile.red_rule, coverage=coverage)
+    except (SyntaxError, ParserError, sqlite3.Error):
+        return _unavailable("Схема сделок недоступна", status=503)
+    except GRAPH_QUERY_EXCEPTIONS:
+        return _unavailable("Не удалось рассчитать данные по выбранной классификации", available=False)

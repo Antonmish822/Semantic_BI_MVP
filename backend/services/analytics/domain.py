@@ -269,32 +269,7 @@ class RDFStoreClient(RDFSelectTransport):
         query = load_query("red_deals.rq", self.graph_prefix)
         query = query.replace("{{selected_project}}", sparql_literal(project))
         rows = self.select(query)
-        deals = []
-        for row in rows:
-            binding_uri = value_text(row, "binding_activity")
-            owner_uri = value_text(row, "owner_activity")
-            deals.append({
-                "uri": value_text(row, "deal"),
-                "title": value_text(row, "title") or "Без названия",
-                "manager": value_text(row, "manager_name") or employee_label(value_text(row, "assigned_to")),
-                "created_at": value_text(row, "created_at"),
-                "last_activity_time": value_text(row, "last_activity_time"),
-                "binding_activity_uri": binding_uri,
-                "binding_activity_at": value_text(row, "binding_activity_at"),
-                "binding_activity_subject": value_text(row, "binding_subject"),
-                "binding_activity_responsible": (
-                    value_text(row, "binding_responsible_name")
-                    or employee_label(value_text(row, "binding_responsible"))
-                ) if binding_uri else None,
-                "owner_activity_uri": owner_uri,
-                "owner_activity_at": value_text(row, "owner_activity_at"),
-                "owner_activity_subject": value_text(row, "owner_subject"),
-                "owner_activity_responsible": (
-                    value_text(row, "owner_responsible_name")
-                    or employee_label(value_text(row, "owner_responsible"))
-                ) if owner_uri else None,
-            })
-        return deals
+        return format_red_deals(rows)
 
     def recent_activities(self, project: str = "all") -> list[dict[str, str | None]]:
         query = load_query("recent_activities.rq", self.graph_prefix)
@@ -589,6 +564,35 @@ def parse_rdf_datetime(raw: str | None) -> datetime | None:
 
 def average(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
+
+
+def format_red_deals(rows: list[dict[str, dict[str, str]]]) -> list[dict[str, str | None]]:
+    deals = []
+    for row in rows:
+        binding_uri = value_text(row, "binding_activity")
+        owner_uri = value_text(row, "owner_activity")
+        deals.append({
+            "uri": value_text(row, "deal"),
+            "title": value_text(row, "title") or "Без названия",
+            "manager": value_text(row, "manager_name") or employee_label(value_text(row, "assigned_to")),
+            "created_at": value_text(row, "created_at"),
+            "last_activity_time": value_text(row, "last_activity_time"),
+            "binding_activity_uri": binding_uri,
+            "binding_activity_at": value_text(row, "binding_activity_at"),
+            "binding_activity_subject": value_text(row, "binding_subject"),
+            "binding_activity_responsible": (
+                value_text(row, "binding_responsible_name")
+                or employee_label(value_text(row, "binding_responsible"))
+            ) if binding_uri else None,
+            "owner_activity_uri": owner_uri,
+            "owner_activity_at": value_text(row, "owner_activity_at"),
+            "owner_activity_subject": value_text(row, "owner_subject"),
+            "owner_activity_responsible": (
+                value_text(row, "owner_responsible_name")
+                or employee_label(value_text(row, "owner_responsible"))
+            ) if owner_uri else None,
+        })
+    return deals
 
 
 def employee_label(uri: str | None) -> str:

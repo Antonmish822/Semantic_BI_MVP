@@ -4,9 +4,84 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from rdflib import Graph
 
 import services.analytics.app as analytics
 from services.analytics import domain
+from services.analytics.dashboard_schema import B24, DASH, compile_deals_profile
+
+
+class DealsDashboardSchemaChecks(unittest.TestCase):
+    def test_enabled_route_describes_existing_blocks_without_reading_crm(self):
+        with TestClient(analytics.app) as client, \
+                patch.dict("os.environ", {"DASHBOARD_SCHEMA_ENABLED": "1"}), \
+                patch.object(analytics, "load_deals_profile", return_value=compile_deals_profile(self._builtin_graph(), "test")), \
+                patch.object(analytics, "create_store_client", side_effect=AssertionError("Unexpected RDF client")), \
+                patch.object(analytics, "get_categories", side_effect=AssertionError("Unexpected category read")):
+            response = client.get("/api/dashboard-schema?page=deals")
+            self.assertEqual(response.status_code, 200)
+            payload = response.json()
+            self.assertEqual((payload["schema_version"], payload["page"], payload["generation"]), (1, "deals", 0))
+            main, summaries = payload["tabs"]
+            self.assertEqual(main["id"], "main")
+            self.assertEqual(summaries["id"], "summaries")
+            kpi, red, recent = main["blocks"]
+            distribution, = summaries["blocks"]
+            self.assertEqual([kpi["id"], red["id"], recent["id"], distribution["id"]],
+                             ["deals.kpi", "deals.red_deals", "deals.recent_activities", "deals.activity_distribution"])
+            self.assertEqual(kpi["classifications"], red["classifications"])
+            self.assertEqual(kpi["classifications"], distribution["classifications"])
+            self.assertEqual(kpi["classifications"][0]["class_iri"], str(B24.ActiveDeal))
+            self.assertEqual([entry["role"] for entry in recent["classifications"]],
+                             ["deal_universe", "deal_activity_history"])
+            self.assertEqual(client.get("/api/dashboard-schema?page=employees").status_code, 400)
+
+    def test_disabled_route_and_invalid_builtin_profile_are_distinguishable(self):
+        with TestClient(analytics.app) as client, patch.object(analytics, "load_deals_profile") as load:
+            with patch.dict("os.environ", {"DASHBOARD_SCHEMA_ENABLED": "0"}):
+                self.assertEqual(client.get("/api/dashboard-schema").status_code, 404)
+                load.assert_not_called()
+            with patch.dict("os.environ", {"DASHBOARD_SCHEMA_ENABLED": "1"}), self.assertLogs(analytics.logger):
+                load.side_effect = ValueError("Invalid bundled profile")
+                self.assertEqual(client.get("/api/dashboard-schema").status_code, 503)
+
+    def test_optional_activity_role_controls_only_the_activity_table(self):
+        graph = self._builtin_graph()
+        graph.remove((DASH["standard-deals"], DASH.dealActivityHistoryClass, None))
+        main, summaries = compile_deals_profile(graph, "test").schema["tabs"]
+        self.assertEqual([block["id"] for block in main["blocks"]], ["deals.kpi", "deals.red_deals"])
+        self.assertEqual([block["id"] for block in summaries["blocks"]], ["deals.activity_distribution"])
+
+    def test_required_unknown_and_ambiguous_roles_cannot_change_legacy_data_semantics(self):
+        profile = DASH["standard-deals"]
+        mutations = {
+            "missing required role": (DASH.activeDealClass, None),
+            "incompatible custom class": (DASH.activeDealClass, B24.Deal),
+            "unknown optional role": (DASH.dealActivityClass, B24.Activity),
+        }
+        for label, (predicate, value) in mutations.items():
+            with self.subTest(label=label):
+                graph = self._builtin_graph()
+                if value is None:
+                    graph.remove((profile, predicate, None))
+                else:
+                    graph.set((profile, predicate, value))
+                with self.assertRaises(ValueError):
+                    compile_deals_profile(graph, "test")
+
+        graph = self._builtin_graph()
+        graph.add((profile, DASH.activeDealClass, B24.Deal))
+        with self.assertRaises(ValueError):
+            compile_deals_profile(graph, "test")
+
+    def _builtin_graph(self):
+        return Graph().parse(data="""
+            @prefix dash: <urn:crm-pulse:dashboard:> .
+            @prefix b24: <https://example.org/bitrix24#> .
+            dash:standard-deals a dash:DealsProfile ;
+                dash:activeDealClass b24:ActiveDeal ; dash:dealUniverseClass b24:Deal ;
+                dash:dealActivityHistoryClass b24:Activity .
+        """, format="turtle")
 
 
 class AnalyticsServiceChecks(unittest.TestCase):

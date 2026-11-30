@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { ClassStatistics } from './ClassStatistics';
+import { DashboardReleasePanel } from './DashboardReleasePanel';
 import { ontologyApi, ontologyPath, type AssistantConfig, type DeletionPreview, type OntologyFile, type Quarantined } from './ontologyApi';
 import { OntologyAssistant } from './OntologyAssistant';
 import { OntologyDeleteDialog } from './OntologyDeleteDialog';
@@ -72,6 +73,7 @@ export function OntologyPage() {
   const [quarantine, setQuarantine] = useState<Quarantined[]>([]);
   const [config, setConfig] = useState<AssistantConfig>();
   const [configUnavailable, setConfigUnavailable] = useState(false);
+  const [dashboardReleases, setDashboardReleases] = useState(false);
   const [notice, setNotice] = useState<{ message: string; error: boolean }>();
   const [busy, setBusy] = useState(false);
   const [deletion, setDeletion] = useState<{ slug: string; preview: DeletionPreview }>();
@@ -81,14 +83,16 @@ export function OntologyPage() {
   const slug = editor.slug.trim();
   const fileSha = slug === editor.file?.slug ? editor.file.sha : null;
   const dirty = isDirty(editor);
+  const dashboardSource = slug.startsWith('dashboard-');
   const meta = slug && slug !== editor.file?.slug && !editor.imported
     ? `${slug}.ttl · граф urn:bitrix24:ontology:${slug} · новый файл` : editor.meta;
   const feedback = (message: string, error = false) => setNotice({ message, error });
 
   async function refreshList(auth: string, signal: AbortSignal) {
-    const listing = await ontologyApi<{ admin_enabled?: boolean; ontologies: typeof files }>('/api/ontologies', auth, signal);
+    const listing = await ontologyApi<{ admin_enabled?: boolean; dashboard_releases_enabled?: boolean; ontologies: typeof files }>('/api/ontologies', auth, signal);
     if (signal.aborted) return;
     setFiles(listing.ontologies);
+    setDashboardReleases(!!listing.dashboard_releases_enabled);
     const removed = await ontologyApi<{ items?: Quarantined[] }>('/api/ontologies/quarantine', auth, signal);
     if (signal.aborted) return;
     setQuarantine(removed.items ?? []);
@@ -146,7 +150,8 @@ export function OntologyPage() {
         : await ontologyApi<OntologyFile>('/api/ontologies', token, signal, { slug, text });
       if (signal.aborted) return;
       dispatch({ type: 'save', data, text });
-      feedback(create ? 'Новый файл сохранён. Граф не изменён.' : 'Файл сохранён. Граф не изменён.');
+      feedback(dashboardSource ? 'Файл сохранён. Для выпуска откройте панель классификации.' :
+        create ? 'Новый файл сохранён. Граф не изменён.' : 'Файл сохранён. Граф не изменён.');
       await refreshList(token, signal);
     });
   }
@@ -229,7 +234,9 @@ export function OntologyPage() {
       <div className="ontology-left-column">
         <section className="panel ontology-file-panel" aria-labelledby="ontology-title">
           <div className="panel-heading"><div><p className="eyebrow">УПРАВЛЕНИЕ АКСИОМАМИ</p><h2 id="ontology-title">Файлы Turtle</h2>
-            <p className="panel-subtitle">Помощник предлагает правки. Только вы применяете их, сохраняете файл и отдельно публикуете в граф.</p></div></div>
+            <p className="panel-subtitle">{dashboardSource ?
+              'Для этого файла сохраните Turtle и подготовьте выпуск в панели классификации «Пульса сделок».' :
+              'Помощник предлагает правки. Вы применяете их, сохраняете файл и отдельно публикуете граф.'}</p></div></div>
           <div className="ontology-workspace">
             <aside className="ontology-sidebar">
               <h3>Онтологии</h3><div id="file-list" className="ontology-list">{files.map((item) =>
@@ -261,14 +268,23 @@ export function OntologyPage() {
               <div className="header-actions ontology-actions">
                 <button id="validate" className="secondary-button" type="button" disabled={busy} onClick={() => validate()}>Проверить</button>
                 <button id="save" className="secondary-button" type="button" disabled={busy} onClick={() => save(false)}>Сохранить</button>
-                <button id="publish" className="secondary-button" type="button" disabled={busy} onClick={publish}>Опубликовать сохранённую версию</button>
-                <button id="rollback" className="secondary-button" type="button" disabled={busy} onClick={rollback}>Откатить публикацию</button>
+                {dashboardSource ? dashboardReleases &&
+                  <a className="secondary-button" href="#dashboard-release-title">Перейти к выпуску дашборда</a> : <>
+                  <button id="publish" className="secondary-button" type="button" disabled={busy} onClick={publish}>Опубликовать сохранённую версию</button>
+                  <button id="rollback" className="secondary-button" type="button" disabled={busy} onClick={rollback}>Откатить публикацию</button>
+                </>}
                 <button id="delete-ontology" className="secondary-button" type="button" disabled={busy} onClick={previewDelete}>Удалить в карантин</button>
               </div>
-              <p id="publish-status" className="panel-subtitle">{editor.publication}</p>
+              <p id="publish-status" className="panel-subtitle">{dashboardSource ?
+                !dashboardReleases ? 'Управление выпусками дашборда отключено настройкой сервера.' :
+                  dirty || !fileSha ? 'Сохраните файл перед предпросмотром выпуска.' :
+                    'Сохранённая ревизия доступна для предпросмотра. Текущий выпуск показан в истории.' :
+                editor.publication}</p>
             </div>
           </div>
         </section>
+        {dashboardReleases && <DashboardReleasePanel key={`${slug}:${fileSha}`} slug={slug}
+          sourceSha={fileSha} dirty={dirty}/>}
         <ClassStatistics token={token} signal={() => lifetime.current.signal}/>
       </div>
       <OntologyAssistant token={token} context={{ slug, text: editor.text, fileSha }} config={config}

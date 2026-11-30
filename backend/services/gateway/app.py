@@ -28,6 +28,9 @@ ROUTE_TABLE = (
     ("analytics", "/api/lead-conversion-trend", ("GET",)),
     ("analytics", "/api/lead-employee-pulse", ("GET",)),
     ("analytics", "/api/view-state", ("GET",)),
+    ("analytics", "/api/dashboard-schema", ("GET",)),
+    ("analytics", "/api/dashboard-blocks/", ("GET",)),
+    ("ontology", "/api/dashboard-classifications/", ("POST",)),
     ("ontology", "/api/ontologies", ("GET", "POST", "PUT", "DELETE")),
     ("ontology", "/api/ontologies/", ("GET", "POST", "PUT", "DELETE")),
     ("ontology", "/api/ontology-assistant/", ("GET", "POST")),
@@ -146,6 +149,11 @@ async def _proxy(name: str, request: Request, user_id: str | None = None) -> Res
         secret = os.environ.get("GATEWAY_AGENT_SECRET", "")
         if secret:
             headers["x-gateway-secret"] = secret
+    if name == "ontology" and user_id and request.url.path.startswith("/api/dashboard-classifications/"):
+        secret = os.environ.get("DASHBOARD_INTERNAL_SECRET", "")
+        if len(secret) >= 32:
+            headers["x-authenticated-user"] = user_id
+            headers["x-dashboard-secret"] = secret
     try:
         async with httpx.AsyncClient(timeout=float(os.environ.get("SERVICE_PROXY_TIMEOUT", "60")),
                                      follow_redirects=False) as client:

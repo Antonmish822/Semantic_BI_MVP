@@ -1,0 +1,44 @@
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix b24: <https://example.org/bitrix24#> .
+@prefix dashclass: <urn:crm-pulse:dashboard-class:> .
+@prefix dash: <urn:crm-pulse:dashboard:> .
+
+<urn:bitrix24:ontology:dashboard-stage-test> a owl:Ontology .
+
+dashclass:PulseDeals_ActiveDeal a owl:Class ;
+    rdfs:subClassOf b24:Deal ;
+    rdfs:label "Активные сделки для профиля «Пульс сделок»"@ru ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:intersectionOf (
+            b24:Deal
+            [ a owl:Restriction ;
+              owl:onProperty b24:stageSemantic ;
+              owl:hasValue "${STAGE_SEMANTIC_VALUE}" ]
+        )
+    ] .
+
+dash:RollingDealInactivity a owl:Class .
+dash:ActivityDealInactivity a owl:Class .
+dash:activityDateProperty a owl:ObjectProperty .
+dash:minAgeDays a owl:DatatypeProperty .
+dash:inactivityDays a owl:DatatypeProperty .
+dash:eventKind a owl:DatatypeProperty .
+dash:linkMode a owl:DatatypeProperty .
+dash:completedOnly a owl:DatatypeProperty .
+
+dashclass:RollingDealInactivity_20_10 a dash:RollingDealInactivity ;
+    rdfs:label "Красные сделки: возраст от 20 дней, без активности от 10 дней"@ru ;
+    dash:activityDateProperty b24:lastActivityTime ;
+    dash:minAgeDays "20"^^xsd:integer ;
+    dash:inactivityDays "10"^^xsd:integer .
+
+dashclass:ActivityDealInactivity_7_7 a dash:ActivityDealInactivity ;
+    rdfs:label "Красные сделки: возраст от 7 дней, без завершённых звонков или встреч от 7 дней"@ru ;
+    dash:minAgeDays "7"^^xsd:integer ;
+    dash:inactivityDays "7"^^xsd:integer ;
+    dash:eventKind "call_or_meeting" ;
+    dash:linkMode "either" ;
+    dash:completedOnly "true"^^xsd:boolean .

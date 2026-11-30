@@ -113,6 +113,24 @@ class OntologyAssistantChecks(unittest.TestCase):
         self.assertIsNotNone(result["ttl_validation_error"])
         self.assertIn("нельзя применить", result["warnings"][-1])
 
+    def test_dashboard_suggestion_reports_unusable_definitions(self):
+        slug = "dashboard-assistant-test"
+        proposed = f"""
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix red: <urn:crm-pulse:dashboard-class:> .
+@prefix dash: <urn:crm-pulse:dashboard:> .
+@prefix b24: <https://example.org/bitrix24#> .
+<{ontology_uri(slug)}> a owl:Ontology .
+red:Rule a dash:RollingDealInactivity ; dash:minAgeDays 20 ; dash:inactivityDays 10 ;
+    dash:activityDateProperty b24:createdAt .
+"""
+        FakeClient.completion = FakeCompletions([completion("planning"), completion(json.dumps(valid_contract(slug, proposed)))])
+        payload = {"slug": slug, "editor_text": "", "file_sha256": None, "message": "Создай правило простоя"}
+        result = assistant.suggest(payload, {"POLZA_API_KEY": "test"}, FakeClient)
+        self.assertTrue(any("red:Rule" in warning and "b24:lastActivityTime" in warning for warning in result["warnings"]))
+        messages = FakeClient.completion.calls[0]["messages"]
+        self.assertTrue(any(message["role"] == "system" and "без шаблонных переменных" in message["content"] for message in messages))
+
     def test_unsaved_editor_text_is_sent_separately_from_saved_sha(self):
         slug = "lead-classification"
         path = Path(__file__).resolve().parents[2] / "ontologies" / f"{slug}.ttl"
