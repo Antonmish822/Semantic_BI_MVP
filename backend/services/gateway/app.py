@@ -24,6 +24,7 @@ ROUTE_TABLE = (
     ("analytics", "/api/red-deals", ("GET",)),
     ("analytics", "/api/recent-activities", ("GET",)),
     ("analytics", "/api/employee-recent-activities", ("GET",)),
+    ("analytics", "/api/employee-portfolio", ("GET",)),
     ("analytics", "/api/lead-pulse", ("GET",)),
     ("analytics", "/api/lead-conversion-trend", ("GET",)),
     ("analytics", "/api/lead-employee-pulse", ("GET",)),

@@ -13,6 +13,7 @@ from urllib.error import HTTPError, URLError
 from common.paths import BACKEND_DIR, RESOURCES_DIR
 from common.query_templates import load_query, sparql_literal
 from common.rdf_transport import RDFSelectTransport, create_rdf_transport
+from services.analytics.deal_classification import B24, EntityClassification
 
 RULES = BACKEND_DIR / "rules"
 
@@ -163,6 +164,12 @@ DEFAULT_RULES: dict[str, object] = {
 }
 CACHE_LOCK = threading.RLock()
 GRAPH_QUERY_EXCEPTIONS = (HTTPError, URLError, TimeoutError, ValueError, KeyError, OSError, json.JSONDecodeError)
+ENTITY_GRAPH_SCOPE = re.compile(r'CONTAINS\(STR\((\?\w+)\), ":([a-z]+):"\)')
+
+
+def _class_patterns(subject: str, classification: EntityClassification) -> str:
+    return "\n".join(f"{subject} {predicate.n3()} {sparql_literal(value)} ."
+                     for predicate, value in classification.conditions)
 
 
 def cache_fallback_enabled() -> bool:
@@ -170,13 +177,48 @@ def cache_fallback_enabled() -> bool:
 
 class RDFStoreClient(RDFSelectTransport):
 
+    def _select_profiled(self, query: str, clauses: dict[str, str]):
+        if not clauses:
+            return self.select(query)
+        if self.backend != "graphdb" or not self.graph_prefix.endswith(":") or self.graph_prefix == ":":
+            raise ValueError("Классификация дашборда требует GraphDB и префикс графов")
+        for marker, patterns in clauses.items():
+            if query.count(marker) != 1:
+                raise ValueError("В шаблоне отсутствует однозначное назначение класса")
+            query = query.replace(marker, patterns)
+        query = ENTITY_GRAPH_SCOPE.sub(
+            lambda match: f"STRSTARTS(STR({match[1]}), {sparql_literal(self.graph_prefix + match[2] + ':')})", query)
+        query = query.replace("\nWHERE {", "\nFROM <http://www.ontotext.com/disable-sameAs>\nWHERE {", 1)
+        return self.select(query, explicit_only=True)
+
+    def _user_clauses(self, user: EntityClassification | None, variable: str = "?employee") -> dict[str, str]:
+        if user is None:
+            return {}
+        patterns = []
+        for field, value in user.conditions:
+            if field == B24.active:
+                patterns.append(f"{variable} b24:active ?profile_active . FILTER(STR(?profile_active) = {sparql_literal(value)})")
+            else:
+                patterns.append(f"{variable} {field.n3()} {sparql_literal(value)} .")
+        scope = sparql_literal(self.graph_prefix + "user:")
+        return {"# dashboard:employee-class": f"""FILTER EXISTS {{
+            GRAPH ?profile_user_graph {{ {" ".join(patterns)} }}
+            FILTER(STRSTARTS(STR(?profile_user_graph), {scope}))
+        }}"""}
+
+    def _select_leads(self, query: str, lead: EntityClassification | None,
+                      conversion: EntityClassification | None = None, user: EntityClassification | None = None):
+        clauses = self._user_clauses(user, "?assigned_to")
+        if lead is not None:
+            clauses["# dashboard:lead-class"] = _class_patterns("?lead", lead)
+        if conversion is not None:
+            clauses['?deal b24:stageSemantic "P" . # dashboard:conversion-class'] = _class_patterns("?deal", conversion)
+        return self._select_profiled(query, clauses)
+
     def pulse(self, project: str = "all") -> dict[str, object]:
         summary_query = load_query("pulse_summary.rq", self.graph_prefix)
         summary_query = summary_query.replace("{{selected_project}}", sparql_literal(project))
         summary_rows = self.select(summary_query)
-        employee_query = load_query("employee_metrics.rq", self.graph_prefix)
-        employee_query = employee_query.replace("{{selected_project}}", sparql_literal(project))
-        employee_rows = self.select(employee_query)
         row = summary_rows[0] if summary_rows else {}
         summary = {
             "active_deals": value_int(row, "active_deals"),
@@ -185,24 +227,30 @@ class RDFStoreClient(RDFSelectTransport):
             "created_30d": value_int(row, "created_30d"),
             "red_deals_count": value_int(row, "red_deals_count"),
         }
-        employees = []
-        for item in employee_rows:
-            employees.append({
-                "uri": value_text(item, "employee"),
-                "name": value_text(item, "full_name") or employee_label(value_text(item, "employee")),
-                "active_deals": value_int(item, "active_deals"),
-                "activities_24h": value_int(item, "activities_24h"),
-                "activities_7d": value_int(item, "activities_7d"),
-                "activities_30d": value_int(item, "activities_30d"),
-                "inactive_deals_7d": value_int(item, "inactive_deals_7d"),
-            })
-        return {
-            "available": True,
-            "backend": self.backend,
-            "as_of": datetime.now(timezone.utc).isoformat(),
-            "summary": summary,
-            "employees": employees,
-        }
+        return {**self.employee_portfolio(project), "summary": summary}
+
+    def employee_portfolio(self, project: str, *, now: datetime | None = None,
+                           user_class: EntityClassification | None = None,
+                           portfolio_class: EntityClassification | None = None) -> dict[str, object]:
+        query = load_query("employee_metrics.rq", self.graph_prefix)
+        query = query.replace("{{selected_project}}", sparql_literal(project))
+        if now is not None:
+            query = query.replace("NOW()", sparql_literal(now.isoformat()) + "^^xsd:dateTime")
+        clauses = self._user_clauses(user_class)
+        if portfolio_class is not None:
+            clauses['?deal b24:stageSemantic "P" . # dashboard:portfolio-class'] = _class_patterns("?deal", portfolio_class)
+        if clauses:
+            scope = sparql_literal(self.graph_prefix + "activity:")
+            clauses["# dashboard:category-activity-scope"] = f"FILTER(STRSTARTS(STR(?category_activity_graph), {scope}))"
+        rows = self._select_profiled(query, clauses)
+        metrics = ("active_deals", "activities_24h", "activities_7d", "activities_30d", "inactive_deals_7d")
+        employees = [{
+            "uri": value_text(row, "employee"),
+            "name": value_text(row, "full_name") or employee_label(value_text(row, "employee")),
+            **{metric: value_int(row, metric) for metric in metrics},
+        } for row in rows]
+        return {"available": True, "backend": self.backend, "as_of": (now or datetime.now(timezone.utc)).isoformat(),
+                "employees": employees}
 
     def categories(self) -> list[dict[str, str]]:
         rows = self.select(load_query("categories.rq", self.graph_prefix))
@@ -295,10 +343,12 @@ class RDFStoreClient(RDFSelectTransport):
             })
         return activities
 
-    def employee_recent_activities(self, project: str = "all", employee: str = "all") -> dict[str, object]:
+    def employee_recent_activities(self, project: str = "all", employee: str = "all", *,
+                                   user_class: EntityClassification | None = None) -> dict[str, object]:
+        clauses = self._user_clauses(user_class)
         people_query = load_query("employee_activity_people.rq", self.graph_prefix)
         people_query = people_query.replace("{{selected_project}}", sparql_literal(project))
-        people_rows = self.select(people_query)
+        people_rows = self._select_profiled(people_query, clauses)
         employees = [{
             "id": value_text(row, "employee"),
             "name": value_text(row, "employee_name") or employee_label(value_text(row, "employee")),
@@ -307,7 +357,7 @@ class RDFStoreClient(RDFSelectTransport):
         activities_query = load_query("employee_recent_activities.rq", self.graph_prefix)
         activities_query = activities_query.replace("{{selected_project}}", sparql_literal(project))
         activities_query = activities_query.replace("{{selected_employee}}", sparql_literal(employee))
-        activity_rows = self.select(activities_query)
+        activity_rows = self._select_profiled(activities_query, clauses)
         activities = [{
             "uri": value_text(row, "activity"),
             "created_at": value_text(row, "activity_at"),
@@ -319,18 +369,18 @@ class RDFStoreClient(RDFSelectTransport):
         } for row in activity_rows]
         return {"employees": employees, "activities": activities}
 
-    def lead_pulse(self) -> dict[str, object]:
-        now = datetime.now(timezone.utc)
+    def lead_pulse(self, *, now: datetime | None = None, lead_class: EntityClassification | None = None) -> dict[str, object]:
+        now = now or datetime.now(timezone.utc)
         as_of = sparql_literal(now.isoformat()) + "^^xsd:dateTime"
         cohort_query = load_query("lead_response_cohort.rq", self.graph_prefix)
         if "{{as_of}}" not in cohort_query:
             raise ValueError("lead_response_cohort.rq has no as_of marker")
-        cohort_rows = self.select(cohort_query.replace("{{as_of}}", as_of))
+        cohort_rows = self._select_leads(cohort_query.replace("{{as_of}}", as_of), lead_class)
 
         queue_query = load_query("lead_red_queue.rq", self.graph_prefix)
         if "{{as_of}}" not in queue_query:
             raise ValueError("lead_red_queue.rq has no as_of marker")
-        queue_rows = self.select(queue_query.replace("{{as_of}}", as_of))
+        queue_rows = self._select_leads(queue_query.replace("{{as_of}}", as_of), lead_class)
 
         observations: list[tuple[datetime, datetime | None]] = []
         seen_leads: set[str] = set()
@@ -424,9 +474,11 @@ class RDFStoreClient(RDFSelectTransport):
             "red_leads": red_leads[:10],
         }
 
-    def lead_conversion_trend(self, category: str = "all") -> dict[str, object]:
-        rows = self.select(load_query("lead_conversion_trend.rq", self.graph_prefix))
-        now = datetime.now(timezone.utc)
+    def lead_conversion_trend(self, category: str = "all", *, now: datetime | None = None,
+                              lead_class: EntityClassification | None = None,
+                              conversion_class: EntityClassification | None = None) -> dict[str, object]:
+        rows = self._select_leads(load_query("lead_conversion_trend.rq", self.graph_prefix), lead_class, conversion_class)
+        now = now or datetime.now(timezone.utc)
         conversions = []
         for row in rows:
             if category != "all" and value_text(row, "category_code") != category:
@@ -458,9 +510,11 @@ class RDFStoreClient(RDFSelectTransport):
             "conversion_trend": trend,
         }
 
-    def lead_employee_pulse(self, employee: str = "all") -> dict[str, object]:
-        rows = self.select(load_query("lead_employee_pulse.rq", self.graph_prefix))
-        now = datetime.now(timezone.utc)
+    def lead_employee_pulse(self, employee: str = "all", *, now: datetime | None = None,
+                            user_class: EntityClassification | None = None, lead_class: EntityClassification | None = None,
+                            conversion_class: EntityClassification | None = None) -> dict[str, object]:
+        rows = self._select_leads(load_query("lead_employee_pulse.rq", self.graph_prefix), lead_class, conversion_class, user_class)
+        now = now or datetime.now(timezone.utc)
         raw_observations = []
         employees: dict[str, dict[str, object]] = {}
         for row in rows:

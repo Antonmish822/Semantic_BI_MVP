@@ -388,7 +388,14 @@ def parse_ttl(text: str, slug: str) -> Graph:
     expected = URIRef(ontology_uri(slug))
     if ontology_subjects != {expected}:
         found = sorted(str(item) for item in ontology_subjects)
-        raise OntologyError(422, "В Turtle должен быть ровно один owl:Ontology с URI, вычисленным из имени файла",
+        if not found:
+            explanation = "В тексте отсутствует объявление owl:Ontology."
+        elif len(found) == 1:
+            shown_uri = found[0] if len(found[0]) <= 180 else found[0][:177] + "…"
+            explanation = f"В тексте указан <{shown_uri}>."
+        else:
+            explanation = f"Найдено несколько URI ({len(found)}). Оставьте одно объявление для выбранного файла."
+        raise OntologyError(422, f"Ожидается одно объявление owl:Ontology с URI <{expected}>. {explanation}",
                             expected_uri=str(expected), found_uris=found)
     if not subjects or len(graph) == 0:
         raise OntologyError(422, "Turtle не содержит триплетов")

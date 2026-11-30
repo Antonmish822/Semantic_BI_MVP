@@ -34,7 +34,12 @@ class DealsDashboardSchemaChecks(unittest.TestCase):
             self.assertEqual(kpi["classifications"][0]["class_iri"], str(B24.ActiveDeal))
             self.assertEqual([entry["role"] for entry in recent["classifications"]],
                              ["deal_universe", "deal_activity_history"])
-            self.assertEqual(client.get("/api/dashboard-schema?page=employees").status_code, 400)
+            employees = client.get("/api/dashboard-schema?page=employees")
+            self.assertEqual(employees.status_code, 200)
+            self.assertEqual(employees.json()["generation"], 0)
+            self.assertEqual(set(employees.json()["classifications"]),
+                             {"reportable_user", "portfolio_deal", "reportable_lead", "conversion_deal"})
+            self.assertEqual(client.get("/api/dashboard-schema?page=unknown").status_code, 400)
 
     def test_disabled_route_and_invalid_builtin_profile_are_distinguishable(self):
         with TestClient(analytics.app) as client, patch.object(analytics, "load_deals_profile") as load:

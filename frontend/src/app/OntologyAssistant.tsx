@@ -17,6 +17,12 @@ const redDealTask = ['Правило красных сделок',
   'Предложи правило красных сделок по дате последней активности в карточке. В полном TTL сохрани текущий owl:Ontology и существующие классы. Добавь именованный ресурс в urn:crm-pulse:dashboard-class: с rdfs:label и типом dash:RollingDealInactivity (dash: — <urn:crm-pulse:dashboard:>). Задай ровно по одному целому значению dash:minAgeDays (0–365) и dash:inactivityDays (1–365). Если в запросе нет порогов, предложи 7 и 7. b24:lastActivityTime используется автоматически. Не создавай новый класс сделок для этого правила. Правило выбирается в панели выпуска.'];
 const activityTask = ['Правило по CRM Activity',
   'Предложи правило красных сделок по записям CRM Activity. Используй dash:ActivityDealInactivity с целыми dash:minAgeDays и dash:inactivityDays, строковыми dash:eventKind и dash:linkMode и логическим dash:completedOnly. По умолчанию предложи возраст и простой по 7 суток, завершённые звонки или встречи по любой из двух связей со сделкой. Сохрани текущий owl:Ontology и существующие классы.'];
+const leadsTask = ['Класс для «Пульса лидов»',
+  'Предложи именованный класс лидов для «Пульса лидов» в urn:crm-pulse:dashboard-class:. Используй owl:equivalentClass с пересечением b24:Lead и ограничений owl:hasValue для statusSemantic, statusCode или sourceCode. Используй только известные точные коды и сохрани существующие определения. Если код не указан и его нельзя подтвердить, запроси точное значение.'];
+const leadSlaTask = ['Первая реакция и SLA лидов',
+  'Предложи именованное определение dash:LeadResponseSla. По умолчанию предложи срок 120 календарных минут и завершённый исходящий системный звонок по владельцу-лиду. Если попрошу считать рабочие минуты, добавь dash:workCalendar с моим часовым поясом, рабочими интервалами и праздничными датами. Сохрани owl:Ontology и существующие классы.'];
+const employeesTask = ['Класс для «Сотрудников»',
+  'Предложи именованный класс сотрудников в urn:crm-pulse:dashboard-class:. Используй owl:equivalentClass с пересечением b24:User и ограничений owl:hasValue для b24:active (true или false) либо точного кода b24:department. Для действующих сотрудников используй b24:active true. Сохрани URI owl:Ontology и существующие классы.'];
 
 function SuggestionCard({ result, apply, fix, recalculate, blocked }: {
   result: Suggestion; apply: () => void; fix: () => void; recalculate: () => void; blocked: boolean;
@@ -180,7 +186,7 @@ export function OntologyAssistant({ token, context, config, unavailableConfig, n
         </div>
       </div>
       <aside className="assistant-quick-tasks"><h3>Быстрые задачи</h3>
-        {(context.slug.startsWith('dashboard-') ? [...tasks, dashboardTask, redDealTask, activityTask] : tasks).map(([title, task]) => <button key={title} type="button" data-prompt={task} className="secondary-button"
+        {(context.slug.startsWith('dashboard-') ? [...tasks, dashboardTask, leadsTask, leadSlaTask, employeesTask, redDealTask, activityTask] : tasks).map(([title, task]) => <button key={title} type="button" data-prompt={task} className="secondary-button"
           disabled={working} onClick={() => {
             setPrompt(task);
             promptInput.current?.focus();

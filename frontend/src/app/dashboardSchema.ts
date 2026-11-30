@@ -20,6 +20,29 @@ export type ActivityRedRule = RedThresholds & {
   kind: 'activity_inactivity'; event_kind: keyof typeof eventKinds;
   link_mode: keyof typeof activityLinks; completed_only: boolean;
 };
+export type LeadWorkCalendar = {
+  timezone: string;
+  intervals: Array<{ weekday: number; start: string; end: string }>;
+  holidays: string[];
+};
+export type LeadResponseRule = {
+  deadline_minutes: number; event_kind: ActivityRedRule['event_kind']; link_mode: ActivityRedRule['link_mode'];
+  completed_only: boolean; direction: 'any' | 'incoming' | 'outgoing'; calendar?: LeadWorkCalendar;
+};
+export const leadActivityLinks = { either: 'по любой связи', owner: 'лид — владелец записи', binding: 'привязка к лиду' } as const;
+export const responseDirections = { any: 'любое направление', incoming: 'входящие', outgoing: 'исходящие' } as const;
+export function describeLeadResponse(rule: LeadResponseRule) {
+  return [eventKinds[rule.event_kind], leadActivityLinks[rule.link_mode],
+    rule.completed_only ? 'только завершённые' : '',
+    rule.direction === 'any' ? '' : responseDirections[rule.direction], rule.calendar?.timezone].filter(Boolean).join(' · ');
+}
+const workTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+export const isWorkInterval = (start: unknown, end: unknown) =>
+  typeof start === 'string' && typeof end === 'string' && workTime.test(start) &&
+  (workTime.test(end) || end === '24:00') && start < end;
+export const isHolidayDate = (day: unknown) =>
+  typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) &&
+  new Date(day).toISOString().slice(0, 10) === day && !day.startsWith('0000-');
 export type RedDealRule = (RedThresholds & { kind: 'rolling_inactivity' }) | ActivityRedRule;
 type DealsDashboardSchema = { tabs: DealTabs; generation?: string; activeDealLabel?: string; redRule?: RedDealRule };
 
@@ -40,7 +63,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function invalidSchema(): never {
-  throw new ApiError('Сервер вернул некорректную схему сделок.', 'invalid-response');
+  throw new ApiError('Сервер вернул некорректную схему дашборда.', 'invalid-response');
 }
 
 export function describeRedDealRule(rule?: RedDealRule | null) {
@@ -108,4 +131,55 @@ export function dealDataUrl(block: DealBlockId, legacyPath: string, project: str
   if (asOf) params.set('as_of', asOf);
   if (coverageRev) params.set('coverage_rev', coverageRev);
   return `/api/dashboard-blocks/${block}?${params}`;
+}
+
+const profileRoles = {
+  leads: ['reportable_lead', 'conversion_deal'],
+  employees: ['reportable_user', 'portfolio_deal', 'reportable_lead', 'conversion_deal'],
+} as const;
+export type RoleProfile = { generation?: string; labels?: Record<string, string>; responseRule?: LeadResponseRule };
+
+function validWorkCalendar(value: unknown) {
+  return isRecord(value) && typeof value.timezone === 'string' && !!value.timezone.trim() &&
+    Array.isArray(value.intervals) && !!value.intervals.length && value.intervals.length <= 56 &&
+    value.intervals.every((item) => isRecord(item) && typeof item.weekday === 'number' &&
+      Number.isInteger(item.weekday) && item.weekday >= 1 && item.weekday <= 7 && isWorkInterval(item.start, item.end)) &&
+    Array.isArray(value.holidays) && value.holidays.length <= 366 && value.holidays.every(isHolidayDate);
+}
+
+function readLeadResponseRule(value: unknown): LeadResponseRule | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value) || typeof value.deadline_minutes !== 'number' || !Number.isInteger(value.deadline_minutes) ||
+      value.deadline_minutes < 1 || value.deadline_minutes > 10080 ||
+      typeof value.event_kind !== 'string' || !Object.hasOwn(eventKinds, value.event_kind) ||
+      typeof value.link_mode !== 'string' || !Object.hasOwn(leadActivityLinks, value.link_mode) ||
+      typeof value.completed_only !== 'boolean' || typeof value.direction !== 'string' ||
+      !Object.hasOwn(responseDirections, value.direction) || (value.direction !== 'any' && value.event_kind !== 'call') ||
+      (value.calendar !== undefined && !validWorkCalendar(value.calendar))) invalidSchema();
+  return value as LeadResponseRule;
+}
+
+export async function loadRoleProfile(page: keyof typeof profileRoles, signal: AbortSignal): Promise<RoleProfile> {
+  try {
+    const schema = await apiJson<{ schema_version?: number; page?: string; generation?: string | number;
+      classifications?: Record<string, { label?: string }>; response_rule?: unknown }>(`/api/dashboard-schema?page=${page}`, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+    });
+    if (schema.schema_version === 1 && schema.page === page) {
+      if (schema.generation === 0) return {};
+      if (typeof schema.generation === 'string' && /^[a-f0-9]{64}$/.test(schema.generation)) {
+        const labels: Record<string, string> = {};
+        for (const role of profileRoles[page]) {
+          const label = schema.classifications?.[role]?.label;
+          if (typeof label !== 'string' || !label.trim()) invalidSchema();
+          labels[role] = label;
+        }
+        return { generation: schema.generation, labels, responseRule: page === 'leads' ? readLeadResponseRule(schema.response_rule) : undefined };
+      }
+    }
+    invalidSchema();
+  } catch (cause) {
+    if (cause instanceof ApiError && cause.status === 404) return {};
+    throw cause;
+  }
 }

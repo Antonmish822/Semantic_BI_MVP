@@ -5,10 +5,12 @@ import { AnalyticsHeader, SectionTab } from './DashboardChrome';
 import { formatDate, formatNumber } from './DealsDetails';
 import { formatDuration, TrendChart } from './TrendChart';
 import { useApiRequest } from './useApiRequest';
+import { describeLeadResponse, loadRoleProfile } from './dashboardSchema';
 
 type LeadSummary = Partial<Record<
   'created_1d' | 'created_7d' | 'created_30d' | 'average_response_minutes' | 'response_sample_size' |
-  'sla_within_2h_ratio' | 'sla_within_2h_count' | 'sla_eligible_count', number | null>>;
+  'sla_within_2h_ratio' | 'sla_within_2h_count' | 'sla_eligible_count' | 'sla_ratio' | 'sla_met_count' |
+  'sla_unknown_count' | 'red_count' | 'red_unknown_count' | 'invalid_start_count', number | null>>;
 type Lead = { uri?: string; created_at?: string; title?: string; source_name?: string; source_code?: string; manager?: string };
 type LeadPulse = {
   backend?: string; as_of?: string; summary?: LeadSummary; red_leads?: Lead[];
@@ -18,9 +20,10 @@ type Conversion = {
   categories?: Category[];
   conversion_trend?: Array<{ date: string; average_conversion_minutes?: number | null; sample_size?: number }>;
 };
-const loadPulse = (_: string, signal: AbortSignal) => apiJson<LeadPulse>('/api/lead-pulse', { signal });
-const loadConversion = (category: string, signal: AbortSignal) =>
-  apiJson<Conversion>(`/api/lead-conversion-trend?category=${encodeURIComponent(category)}`, { signal });
+const loadLeadSchema = (_: string, signal: AbortSignal) => loadRoleProfile('leads', signal);
+const loadPulse = (url: string, signal: AbortSignal) => apiJson<LeadPulse>(url, { signal });
+const loadConversion = (key: string, signal: AbortSignal) =>
+  apiJson<Conversion>(`/api/lead-conversion-trend?${key}`, { signal });
 const loadView = (category: string, signal: AbortSignal) =>
   apiJson<ViewStateResponse>(`/api/view-state?page=leads&category=${encodeURIComponent(category)}`, { signal });
 const percentage = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
@@ -36,9 +39,25 @@ export function LeadsPage() {
   const [summaries, setSummaries] = useState(false);
   const [revision, refresh] = useRefreshRevision('Пульс лидов — Semantic BI');
   const [tabRevision, setTabRevision] = useState(0);
-  const pulse = useApiRequest('all', loadPulse, revision);
-  const conversion = useApiRequest(category, loadConversion, revision + tabRevision);
-  const view = useApiRequest(category, loadView, revision);
+  const schema = useApiRequest('leads', loadLeadSchema);
+  const generation = schema.data?.generation;
+  const leadLabel = schema.data?.labels?.reportable_lead;
+  const conversionLabel = schema.data?.labels?.conversion_deal ?? 'Сделки стадии P';
+  const rule = schema.data?.responseRule;
+  const responseLabel = rule ? describeLeadResponse(rule) : undefined;
+  const deadlineLabel = rule ? `${formatNumber(rule.deadline_minutes)} ${rule.calendar ? 'раб. мин.' : 'мин.'}` : '2 часа';
+  const pulse = useApiRequest(schema.status === 'success'
+    ? generation ? `/api/lead-pulse?generation=${generation}` : '/api/lead-pulse' : null,
+    loadPulse, revision);
+  const asOf = pulse.data?.as_of;
+  const conversionParams = new URLSearchParams({ category });
+  if (generation && asOf) {
+    conversionParams.set('generation', generation);
+    conversionParams.set('as_of', asOf);
+  }
+  const conversion = useApiRequest(schema.status === 'success' && (!generation || asOf) ? conversionParams.toString() : null,
+    loadConversion, generation ? 0 : revision + tabRevision);
+  const view = useApiRequest(schema.status === 'success' && !generation ? category : null, loadView, revision);
   useEffect(() => {
     if (conversion.status !== 'success') return;
     const next = conversion.data.categories ?? [];
@@ -48,7 +67,11 @@ export function LeadsPage() {
 
   const summary = pulse.data?.summary ?? {};
   const leads = pulse.data?.red_leads ?? [];
-  const offline = pulse.status === 'error';
+  const offline = pulse.status === 'error' || schema.status === 'error';
+  const ratio = (value: LeadSummary) => rule ? value.sla_ratio : value.sla_within_2h_ratio;
+  const met = (value: LeadSummary) => rule ? value.sla_met_count : value.sla_within_2h_count;
+  const sampleLabel = (value: LeadSummary) => `${formatNumber(met(value) ?? 0)} из ${formatNumber(value.sla_eligible_count ?? 0)} лидов${
+    rule && value.sla_unknown_count ? ` · недостаточно данных для ${formatNumber(value.sla_unknown_count)}` : ''}`;
   const conversionPoints = (conversion.status === 'error' ? [] : conversion.data?.conversion_trend ?? []).map((point) => ({
     date: point.date,
     value: point.average_conversion_minutes,
@@ -56,12 +79,12 @@ export function LeadsPage() {
   }));
   const responsePoints = (pulse.data?.response_trend ?? []).map((point) => ({
     date: point.date,
-    value: point.sla_within_2h_ratio,
-    tooltip: (label: string) => `${label}: ${formatNumber(point.sla_within_2h_count ?? 0)} из ${formatNumber(point.sla_eligible_count ?? 0)} · ${point.sla_within_2h_ratio == null ? 'нет данных' : percentage.format(point.sla_within_2h_ratio)}`,
+    value: ratio(point),
+    tooltip: (label: string) => `${label} · ${sampleLabel(point)} · ${ratio(point) == null ? 'нет данных' : percentage.format(ratio(point)!)}`,
   }));
   return <main className="shell">
     <AnalyticsHeader title="Пульс лидов" tabsLabel="Разделы лидов"
-      data={pulse.data} offline={offline} refreshing={pulse.status === 'loading'} onRefresh={refresh}
+      data={pulse.data} offline={offline} refreshing={schema.status === 'loading' || pulse.status === 'loading'} onRefresh={refresh}
       filter={
         <select id="lead-conversion-category" className="project-filter" aria-label="Фильтр по воронке"
           value={category} onChange={(event) => setCategory(event.target.value)}>
@@ -75,13 +98,17 @@ export function LeadsPage() {
         setTabRevision((value) => value + 1);
       }}>Сводки</SectionTab>
     </AnalyticsHeader>
-    <div id="error" className="error-banner" role="alert" hidden={!offline}>{pulse.status === 'error' && pulse.error}</div>
+    <div id="error" className="error-banner" role="alert" hidden={!offline}>
+      {schema.status === 'error' ? schema.error : pulse.status === 'error' ? pulse.error : undefined}
+    </div>
     <div id="leads-tab-panel" className="tab-content" hidden={summaries}>
       <Situations data={view.status === 'error' ? undefined : view.data}/>
       <div id="page-blocks" className="page-blocks">
         <section id="leads-kpi" data-block="kpi" aria-labelledby="leads-title" {...blockProps(view.data, 'kpi', 'block')}>
           <div className="section-heading">
-            <div><p className="eyebrow">ВХОДЯЩИЙ ПОТОК</p><h2 id="leads-title">Лиды (сводные показатели)</h2></div>
+            <div><p className="eyebrow">ВХОДЯЩИЙ ПОТОК</p><h2 id="leads-title">Лиды (сводные показатели)
+              {leadLabel && <span className="stage-pill">{leadLabel}</span>}
+            </h2></div>
             <p className="section-note">Даты и интервалы считаются по текущему времени</p>
           </div>
           <div className="metric-grid lead-metric-grid">
@@ -99,13 +126,14 @@ export function LeadsPage() {
                 : 'Время до первой активности · лиды за 30 дней'}</div>
             </article>
             <article className="metric-card metric-primary">
-              <div className="metric-label">Первая активность за 2 часа</div>
+              <div className="metric-label">Первая активность за {deadlineLabel}</div>
               <div id="sla-within-2h" className="metric-value">{pulse.data
-                ? summary.sla_within_2h_ratio == null ? 'Нет данных' : percentage.format(summary.sla_within_2h_ratio)
+                ? ratio(summary) == null ? 'Нет данных' : percentage.format(ratio(summary)!)
                 : '—'}</div>
               <div id="sla-sample" className="metric-foot">{pulse.data
-                ? `${formatNumber(summary.sla_within_2h_count ?? 0)} из ${formatNumber(summary.sla_eligible_count ?? 0)} лидов · прошло не менее 2 часов`
-                : 'Среди лидов, для которых прошло 2 часа'}</div>
+                ? `${sampleLabel(summary)}${
+                  rule ? '' : ' · прошло не менее 2 часов'}`
+                : 'Среди лидов с истёкшим сроком'}</div>
             </article>
           </div>
         </section>
@@ -113,7 +141,15 @@ export function LeadsPage() {
           <div className="panel-heading"><div>
             <p className="eyebrow">КОНТРОЛЬ РЕАКЦИИ</p>
             <h2 id="red-leads-title">Красные лиды</h2>
-            <p className="panel-subtitle">Лиды без активности в первые 2 часа, без связанной сделки и без статуса «Конвертирован» · вся история</p>
+            <p className="panel-subtitle">{rule
+              ? `Просрочка ${deadlineLabel} · ${responseLabel} · лиды без связанной сделки и без статуса «Конвертирован»`
+              : 'Лиды без активности в первые 2 часа, без связанной сделки и без статуса «Конвертирован» · вся история'}</p>
+            {rule && pulse.data && <p className="panel-subtitle">Подтверждённая очередь · {formatNumber(summary.red_count ?? 0)}
+              {!!summary.red_unknown_count && ` · недостаточно данных для проверки ${formatNumber(summary.red_unknown_count)}`}
+            </p>}
+            {!!summary.invalid_start_count && <p className="panel-subtitle">
+              Лиды с ненадёжной датой создания · {formatNumber(summary.invalid_start_count)}
+            </p>}
           </div></div>
           <div id="leads-loading" className="empty-state" hidden={!!pulse.data || offline}>Загружаю данные…</div>
           <div className="table-wrap">
@@ -127,7 +163,9 @@ export function LeadsPage() {
               </tr>)}</tbody>
             </table>
           </div>
-          <div id="leads-empty" className="empty-state" hidden={!pulse.data || leads.length > 0}>Красных лидов нет.</div>
+          <div id="leads-empty" className="empty-state" hidden={!pulse.data || leads.length > 0}>
+            {rule ? 'Подтверждённых красных лидов нет.' : 'Красных лидов нет.'}
+          </div>
         </section>
       </div>
     </div>
@@ -136,7 +174,7 @@ export function LeadsPage() {
         <div className="panel-heading"><div>
           <p className="eyebrow">СКОРОСТЬ КОНВЕРСИИ</p>
           <h2 id="conversion-trend-title">Пульс конвертации лида в сделку</h2>
-          <p className="panel-subtitle">Среднее время до связанной сделки P · скользящее окно 30 дней · последние 90 дней</p>
+          <p className="panel-subtitle">Целевые сделки · {conversionLabel} · скользящее окно 30 дней · последние 90 дней</p>
         </div></div>
         <TrendChart id="conversion-trend" label="График среднего времени конвертации лидов в сделки по дням"
           empty={conversion.status === 'error' ? conversion.error : conversion.status === 'loading' && !conversion.data
@@ -146,15 +184,17 @@ export function LeadsPage() {
       <section id="leads-response-trend" data-block="response_trend" aria-labelledby="response-trend-title" {...blockProps(view.data, 'response_trend', 'panel block')}>
         <div className="panel-heading"><div>
           <p className="eyebrow">СКОРОСТЬ ОБРАБОТКИ</p>
-          <h2 id="response-trend-title">Доля лидов с первой активностью за 2 часа</h2>
+          <h2 id="response-trend-title">Доля лидов с первой активностью за {deadlineLabel}</h2>
           <p className="panel-subtitle">SLA для созревших лидов из 30-дневной когорты · последние 90 дней</p>
+          {responseLabel && <p className="panel-subtitle">{responseLabel}</p>}
         </div></div>
         <TrendChart id="sla-trend" label="График доли лидов с первой активностью за 2 часа по дням"
           empty="Недостаточно данных для графика." points={responsePoints} ceiling={1} tickLabel={(value) => `${Math.round(value * 100)}%`}/>
       </section>
       <footer>
         <span>Только чтение · GraphDB · bitrix24_v2_parallel</span>
-        <span>Конверсия определяется по originLead связанной сделки со stageSemantic = P.</span>
+        <span>Конверсия определяется по originLead связанной сделки · {conversionLabel}.</span>
+        {generation && <span>Классы применяются к текущим полям CRM во всех точках графиков.</span>}
       </footer>
     </section>
   </main>;

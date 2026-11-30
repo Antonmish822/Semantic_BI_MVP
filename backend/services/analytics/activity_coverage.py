@@ -21,6 +21,9 @@ class ActivityCoverage:
     def evaluation_time(self, now: datetime) -> datetime:
         return self.through if now - timedelta(minutes=4) <= self.through <= now else now
 
+    def covers(self, start: datetime, end: datetime) -> bool:
+        return self.start <= start <= end <= self.through
+
 
 def coverage_revision(coverage: ActivityCoverage | None) -> str:
     return coverage.revision if coverage else UNVERIFIED
@@ -34,7 +37,11 @@ def _utc(value: str) -> datetime:
 
 
 def read_activity_coverage(store, now: datetime) -> ActivityCoverage | None:
-    path = os.environ.get("DASHBOARD_ACTIVITY_COVERAGE_FILE", "").strip()
+    return read_projection_coverage(store, now, "DASHBOARD_ACTIVITY_COVERAGE_FILE")
+
+
+def read_projection_coverage(store, now: datetime, setting: str) -> ActivityCoverage | None:
+    path = os.environ.get(setting, "").strip()
     if not path:
         return None
     try:

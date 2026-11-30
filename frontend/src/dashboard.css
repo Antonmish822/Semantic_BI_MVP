@@ -225,6 +225,23 @@
 .react-web .brand-mark { display: none; }
 .react-web h1 { font-size: 24px; }
 .react-web .header-actions { flex-wrap: wrap; gap: 8px 12px; }
+.sla-calendar {
+  box-sizing: border-box;
+  flex-basis: 100%;
+  min-width: 0;
+  margin: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.sla-calendar label { display: grid; gap: 4px; }
+.sla-calendar :is(input, textarea) { box-sizing: border-box; width: 100%; }
+.sla-calendar .panel-subtitle { margin: 6px 0 10px; }
+.sla-calendar .sla-week {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 8px 12px;
+  margin-block: 10px;
+}
 .react-web .section-tabs { margin: 0 0 18px; gap: 9px; }
 .react-web .section-tab { min-height: 44px; }
 .react-web .section-tab.active { color: var(--accent); border-bottom-color: var(--accent); }

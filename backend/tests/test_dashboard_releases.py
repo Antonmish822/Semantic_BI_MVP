@@ -42,6 +42,25 @@ class FixtureStore:
     query_url = "http://rdf.test/repositories/demo"
     timeout = 4
 
+    def lead_pulse(self, *, now=None, lead_class=None):
+        return {"summary": {"created_30d": 3 if lead_class else 9}, "red_leads": [], "as_of": now.isoformat() if now else ""}
+
+    def lead_conversion_trend(self, category="all", *, now=None, lead_class=None, conversion_class=None):
+        return {"conversion_trend": [{"sample_size": 2 if conversion_class else 5, "average_conversion_minutes": 10}]}
+
+    def employee_portfolio(self, project, *, now=None, user_class=None, portfolio_class=None):
+        return {"as_of": now.isoformat(), "employees": [{"active_deals": 2 if portfolio_class else 3,
+                "activities_24h": 1, "activities_7d": 1, "activities_30d": 1, "inactive_deals_7d": 0}]}
+
+    def employee_recent_activities(self, project, employee, *, user_class=None):
+        return {"employees": [1] if user_class else [1, 2], "activities": []}
+
+    def lead_employee_pulse(self, employee, *, now=None, user_class=None, lead_class=None, conversion_class=None):
+        return {"as_of": now.isoformat(), "employees": [], "employee_trend": [{
+            "response_sample_size": 2, "conversion_sample_size": 1,
+            "average_response_minutes": None, "average_conversion_minutes": None,
+        }]}
+
 
 def classified_payload(store, classification, block, project, as_of, *, red_rule=None, coverage=None):
     total = 6 if len(classification.conditions) > 1 else 9
@@ -213,6 +232,130 @@ dash:inactivityDays a owl:DatatypeProperty .
         self.assertEqual(self.schema()["red_rule"], expected)
         for field, value in (("event_kind", "unknown"), ("link_mode", "any_graph"), ("completed_only", 1)):
             self.assertEqual(self.post("preview", {**self.draft(), "red_rule": {**expected, field: value}}).status_code, 422)
+
+    def test_leads_release_has_separate_history_and_generation(self):
+        from tests.test_classified_leads import CLASSES, LEAD
+
+        self.sha = save_text(self.directory, SLUG, TTL + CLASSES, self.sha)
+        deal_preview = self.preview()
+        deal_release = self.post("activate", {"preview_id": deal_preview["preview_id"]}).json()["release_id"]
+        draft = {"page": "leads", "slug": SLUG, "source_sha": self.sha}
+        choices = self.post("classes", draft).json()
+        self.assertIn(str(LEAD), [item["iri"] for item in choices["reportable_lead"]])
+        payload = {**draft, "category": "all", "conversion_class_iri": IRI, "lead_class_iri": str(LEAD)}
+        preview = self.post("preview", payload).json()
+        self.assertEqual(preview["before"]["created_30d"], 9)
+        self.assertEqual(preview["after"]["created_30d"], 3)
+        self.assertEqual(preview["after"]["conversion_sample_size"], 2)
+        self.assertEqual(self.post("activate", {"preview_id": preview["preview_id"]}).status_code, 409)
+        lead_release = self.post("activate", {"page": "leads", "preview_id": preview["preview_id"]}).json()["release_id"]
+        schema = self.analytics.get("/api/dashboard-schema?page=leads").json()
+        self.assertEqual(schema["generation"], lead_release)
+        self.assertEqual(schema["classifications"]["reportable_lead"]["iri"], str(LEAD))
+        self.assertEqual(self.schema()["generation"], deal_release)
+        self.assertEqual(self.analytics.get(f"/api/lead-pulse?generation={deal_release}").status_code, 409)
+        self.assertEqual(self.analytics.get(f"/api/lead-pulse?generation={lead_release}").json()["summary"]["created_30d"], 3)
+        self.assertEqual(self.post("rollback", {"page": "leads", "target": deal_release,
+                                               "expected_release": lead_release}).status_code, 409)
+        self.assertEqual(self.post("rollback", {"page": "leads", "target": "bundled",
+                                               "expected_release": lead_release}).status_code, 200)
+        self.assertEqual(self.analytics.get("/api/dashboard-schema?page=leads").json()["generation"], 0)
+        self.assertEqual(self.schema()["generation"], deal_release)
+
+    def test_employees_release_scopes_all_endpoints_and_rolls_back_independently(self):
+        from tests.test_classified_employees import USER, USER_CLASS
+
+        self.sha = save_text(self.directory, SLUG, TTL + USER_CLASS, self.sha)
+        source = {"page": "employees", "slug": SLUG, "source_sha": self.sha}
+        choices = self.post("classes", source).json()
+        self.assertEqual(choices["reportable_user"][1]["iri"], str(USER))
+        draft = {**source, "category": "all", "user_class_iri": str(USER), "portfolio_class_iri": IRI,
+                 "lead_class_iri": choices["reportable_lead"][0]["iri"],
+                 "conversion_class_iri": choices["conversion_deal"][0]["iri"]}
+        result = self.post("preview", draft)
+        self.assertEqual(result.status_code, 200, result.text)
+        preview = result.json()
+        self.assertEqual((preview["before"]["journal_employees"], preview["after"]["journal_employees"]), (2, 1))
+        self.assertEqual(preview["after"]["active_deals"], 2)
+        wrong = self.post("activate", {"page": "leads", "preview_id": preview["preview_id"]})
+        self.assertEqual(wrong.status_code, 409)
+        release = self.post("activate", {"page": "employees", "preview_id": preview["preview_id"]}).json()["release_id"]
+        schema = self.analytics.get("/api/dashboard-schema?page=employees").json()
+        self.assertEqual(schema["generation"], release)
+        with patch.object(analytics, "get_categories", return_value=[]):
+            portfolio = self.analytics.get("/api/employee-portfolio", params={"generation": release}).json()
+            self.assertEqual(portfolio["employees"][0]["active_deals"], 2)
+            journal = self.analytics.get("/api/employee-recent-activities", params={"generation": release}).json()
+        self.assertEqual(journal["employees"], [1])
+        trend = self.analytics.get("/api/lead-employee-pulse", params={"generation": release, "as_of": portfolio["as_of"]})
+        self.assertEqual(trend.status_code, 200, trend.text)
+        self.assertEqual(trend.json()["as_of"], portfolio["as_of"])
+        rollback = self.post("rollback", {"page": "employees", "target": "bundled", "expected_release": release})
+        self.assertEqual(rollback.status_code, 200, rollback.text)
+        self.assertEqual(self.analytics.get(f"/api/employee-portfolio?generation={release}").status_code, 409)
+        self.assertEqual(self.analytics.get("/api/dashboard-schema?page=leads").json()["generation"], 0)
+
+    def test_lead_sla_is_a_named_versioned_definition_and_can_return_to_standard(self):
+        from tests.test_lead_response import RULE
+
+        iri = "urn:crm-pulse:dashboard-class:LeadResponse"
+        work_iri = "urn:crm-pulse:dashboard-class:WorkResponse"
+        calendar = {"timezone": "Europe/Moscow", "holidays": ["2027-01-01"], "intervals": [
+            {"weekday": 1, "start": "09:00", "end": "13:00"},
+            {"weekday": 1, "start": "14:00", "end": "18:00"},
+        ]}
+        work_rule = {**RULE.as_dict(), "calendar": calendar}
+        self.sha = save_text(self.directory, SLUG, TTL + f"""
+@prefix dash: <urn:crm-pulse:dashboard:> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+<{iri}> a dash:LeadResponseSla ; rdfs:label "Завершённый звонок"@ru ;
+  dash:deadlineMinutes 120 ; dash:eventKind "call" ; dash:linkMode "either" ;
+  dash:completedOnly true ; dash:direction "outgoing" .
+<{work_iri}> a dash:LeadResponseSla ; rdfs:label "Рабочий SLA"@ru ;
+  dash:deadlineMinutes 120 ; dash:eventKind "call" ; dash:linkMode "either" ;
+  dash:completedOnly true ; dash:direction "outgoing" ; dash:workCalendar [
+    a dash:WorkingCalendar ; dash:timeZone "Europe/Moscow" ;
+    dash:workInterval [ dash:weekday 1 ; dash:startsAt "09:00" ; dash:endsAt "13:00" ],
+                      [ dash:weekday 1 ; dash:startsAt "14:00" ; dash:endsAt "18:00" ] ;
+    dash:holiday "2027-01-01"^^xsd:date
+  ] .
+""", self.sha)
+        source = {"page": "leads", "slug": SLUG, "source_sha": self.sha}
+        choices = self.post("classes", source).json()
+        self.assertEqual({rule["iri"]: rule["rule"] for rule in choices["response_rules"]},
+                         {iri: RULE.as_dict(), work_iri: work_rule})
+        draft = {**source, "category": "all",
+                 "lead_class_iri": choices["reportable_lead"][0]["iri"],
+                 "conversion_class_iri": choices["conversion_deal"][0]["iri"]}
+        invalid = self.post("preview", {**draft, "response_rule": {**RULE.as_dict(), "event_kind": "meeting"}})
+        self.assertEqual(invalid.status_code, 422)
+        with patch("services.analytics.leads_profile.read_lead_response", return_value={
+            "summary": {"sla_met_count": 1, "sla_unknown_count": 2}, "red_leads": [],
+        }) as read:
+            response = self.post("preview", {**draft, "response_rule": iri})
+            self.assertEqual(response.status_code, 200, response.text)
+            preview = response.json()
+            self.assertEqual(preview["candidate_response_rule"], RULE.as_dict())
+            self.assertEqual(preview["after"]["sla_unknown_count"], 2)
+            release = self.post("activate", {"page": "leads", "preview_id": preview["preview_id"]}).json()["release_id"]
+            schema = self.analytics.get("/api/dashboard-schema?page=leads").json()
+            self.assertEqual(schema["response_rule"], RULE.as_dict())
+            self.assertEqual(self.analytics.get(f"/api/lead-pulse?generation={release}").json()["summary"]["sla_met_count"], 1)
+            self.assertEqual(read.call_args.args[2], RULE)
+            self.assertEqual(self.post("preview", draft).json()["candidate_response_rule"], RULE.as_dict())
+            self.assertIsNone(self.post("preview", {**draft, "response_rule": "standard"}).json()["candidate_response_rule"])
+            named = self.post("preview", {**draft, "response_rule": work_iri}).json()
+            manual = self.post("preview", {**draft, "response_rule": work_rule}).json()
+            self.assertEqual(named["candidate_response_rule"], work_rule)
+            self.assertEqual(manual["candidate_response_rule"], work_rule)
+            activated = self.post("activate", {"page": "leads", "preview_id": named["preview_id"]})
+            self.assertEqual(activated.status_code, 200, activated.text)
+            self.assertEqual(self.analytics.get("/api/dashboard-schema?page=leads").json()["response_rule"], work_rule)
+            self.assertEqual(self.post("preview", draft).json()["candidate_response_rule"], work_rule)
+            rolled_back = self.post("rollback", {"page": "leads", "target": release,
+                                                  "expected_release": activated.json()["release_id"]})
+            self.assertEqual(rolled_back.status_code, 200, rolled_back.text)
+            self.assertEqual(self.analytics.get("/api/dashboard-schema?page=leads").json()["response_rule"], RULE.as_dict())
 
     def test_permissions_source_staleness_and_competing_previews(self):
         draft = {"slug": SLUG, "source_sha": self.sha}

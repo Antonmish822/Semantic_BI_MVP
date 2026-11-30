@@ -15,6 +15,8 @@ from services.analytics.classified_deals import BLOCK_IDS, read_classified_deals
 from services.analytics.dashboard_schema import effective_deals_profile, load_deals_profile
 from services.analytics.deal_classification import VALUE_CODE
 from services.analytics.deal_risk import ActivityInactivity
+from services.analytics.employees_profile import effective_employees_profile
+from services.analytics.leads_profile import effective_leads_profile
 from services.analytics.domain import (
     GRAPH_QUERY_EXCEPTIONS,
     create_store_client,
@@ -105,41 +107,96 @@ def recent_activities(project: str = "all"):
 
 
 @app.get("/api/employee-recent-activities")
-def employee_recent_activities(project: str = "all", employee: str = "all"):
+def employee_recent_activities(project: str = "all", employee: str = "all", generation: str | None = None):
     try:
+        profile = _profile_generation(generation, effective_employees_profile) if generation is not None else None
+        if generation is not None and profile is None:
+            return _stale_employees_profile()
         if not _valid_category(project):
             return _bad_filter("Неизвестная категория проекта")
+        if profile:
+            return profile.journal(_dashboard_store(), project, employee)
         return get_employee_recent_activities(project, employee)
+    except (sqlite3.Error, SyntaxError, ParserError):
+        return _unavailable("Выпуск «Сотрудников» недоступен", status=503)
     except GRAPH_QUERY_EXCEPTIONS:
         return JSONResponse({"employees": [], "activities": [],
                              "error": "Не удалось получить последние активности сотрудников"}, status_code=502)
 
 
-@app.get("/api/lead-pulse")
-def lead_pulse():
+@app.get("/api/employee-portfolio")
+def employee_portfolio(generation: str, project: str = "all"):
     try:
+        profile = _profile_generation(generation, effective_employees_profile)
+        if profile is None:
+            return _stale_employees_profile()
+        if not _valid_category(project):
+            return _bad_filter("Неизвестная категория проекта")
+        payload = profile.portfolio(_dashboard_store(), project, datetime.now(timezone.utc))
+        payload["categories"] = get_categories()
+        return payload
+    except (sqlite3.Error, SyntaxError, ParserError):
+        return _unavailable("Выпуск «Сотрудников» недоступен", status=503)
+    except GRAPH_QUERY_EXCEPTIONS:
+        return _unavailable("Не удалось получить портфели сотрудников", available=False)
+
+
+@app.get("/api/lead-pulse")
+def lead_pulse(generation: str | None = None):
+    try:
+        if generation is not None:
+            profile = _profile_generation(generation, effective_leads_profile)
+            if profile is None:
+                return _unavailable("Выпуск «Пульса лидов» изменился. Обновите страницу.", status=409)
+            return profile.pulse(_dashboard_store(), datetime.now(timezone.utc))
         return get_lead_pulse()
+    except (sqlite3.Error, SyntaxError, ParserError):
+        return _unavailable("Выпуск «Пульса лидов» недоступен", status=503)
     except GRAPH_QUERY_EXCEPTIONS:
         return _unavailable("Не удалось получить пульс лидов", available=False)
 
 
 @app.get("/api/lead-conversion-trend")
-def lead_conversion_trend(category: str = "all"):
+def lead_conversion_trend(category: str = "all", generation: str | None = None, as_of: str | None = None):
     try:
+        profile = _profile_generation(generation, effective_leads_profile) if generation is not None else None
+        if generation is not None and profile is None:
+            return _unavailable("Выпуск «Пульса лидов» изменился. Обновите страницу.", status=409)
         if not _valid_category(category, funnel=True):
             return _bad_filter("Неизвестная категория воронки")
-        payload = get_lead_conversion_trend(category)
+        if profile:
+            evaluated_at = _dashboard_time(as_of)
+            if evaluated_at is None:
+                return _bad_filter("Укажите общий момент расчёта лидов в UTC за последние пять минут")
+            payload = _dashboard_store().lead_conversion_trend(category, now=evaluated_at, lead_class=profile.lead_class,
+                                                              conversion_class=profile.conversion_class)
+        else:
+            payload = get_lead_conversion_trend(category)
         payload["categories"] = get_categories()
         return payload
+    except (sqlite3.Error, SyntaxError, ParserError):
+        return _unavailable("Выпуск «Пульса лидов» недоступен", status=503)
     except GRAPH_QUERY_EXCEPTIONS:
         return _unavailable("Не удалось получить пульс конверсии лидов", available=False)
 
 
 @app.get("/api/lead-employee-pulse")
-def lead_employee_pulse(employee: str = "all"):
+def lead_employee_pulse(employee: str = "all", generation: str | None = None, as_of: str | None = None):
     try:
+        if generation is not None:
+            profile = _profile_generation(generation, effective_employees_profile)
+            if profile is None:
+                return _stale_employees_profile()
+            evaluated_at = _dashboard_time(as_of)
+            if evaluated_at is None:
+                return _bad_filter("Укажите общий момент расчёта сотрудников в UTC за последние пять минут")
+            return profile.trend(_dashboard_store(), employee, evaluated_at)
         return get_lead_employee_pulse(employee)
+    except (sqlite3.Error, SyntaxError, ParserError):
+        return _unavailable("Выпуск «Сотрудников» недоступен", status=503)
     except GRAPH_QUERY_EXCEPTIONS:
+        if generation is not None:
+            return _unavailable("Не удалось получить пульс сотрудников", available=False)
         return JSONResponse({"available": False, "backend": create_store_client().backend,
                              "as_of": datetime.now(timezone.utc).isoformat(),
                              "employees": [], "employee_trend": [],
@@ -178,20 +235,54 @@ def view_state(page: str = "deals", project: str = "all", category: str = "all",
 def dashboard_schema(page: str = "deals"):
     if not _dashboard_schema_enabled():
         return _unavailable("Схема дашборда отключена", status=404)
-    if page != "deals":
+    if page not in {"deals", "leads", "employees"}:
         return _bad_filter("Неизвестная страница для схемы дашборда")
     try:
+        if page == "leads":
+            return effective_leads_profile(create_store_client).schema
+        if page == "employees":
+            return effective_employees_profile(create_store_client).schema
         profile = effective_deals_profile(create_store_client, load_deals_profile)
         if profile.active_deal and create_store_client().backend != "graphdb":
             return _unavailable("Пользовательская классификация требует GraphDB", status=503)
         return profile.schema
     except (OSError, ValueError, SyntaxError, ParserError, sqlite3.Error):
-        logger.exception("Invalid deals dashboard profile")
-        return _unavailable("Стандартная схема сделок недоступна", status=503)
+        logger.exception("Invalid dashboard profile %s", page)
+        return _unavailable("Схема дашборда недоступна", status=503)
 
 
 def _dashboard_schema_enabled() -> bool:
     return os.environ.get("DASHBOARD_SCHEMA_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _profile_generation(generation: str, loader):
+    if not _dashboard_schema_enabled():
+        return None
+    profile = loader(create_store_client)
+    return profile if generation == profile.generation else None
+
+
+def _dashboard_store():
+    store = create_store_client()
+    store.timeout = min(store.timeout, 8.0)
+    return store
+
+
+def _dashboard_time(as_of: str | None) -> datetime | None:
+    if not as_of:
+        return None
+    try:
+        evaluated_at = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    now = datetime.now(timezone.utc)
+    if evaluated_at.utcoffset() == timedelta(0) and now - timedelta(minutes=5) <= evaluated_at <= now:
+        return evaluated_at
+    return None
+
+
+def _stale_employees_profile() -> JSONResponse:
+    return _unavailable("Выпуск «Сотрудников» изменился. Обновите страницу.", status=409)
 
 
 @app.get("/api/dashboard-blocks/{block_id}")

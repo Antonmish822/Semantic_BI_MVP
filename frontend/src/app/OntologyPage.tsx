@@ -235,7 +235,7 @@ export function OntologyPage() {
         <section className="panel ontology-file-panel" aria-labelledby="ontology-title">
           <div className="panel-heading"><div><p className="eyebrow">УПРАВЛЕНИЕ АКСИОМАМИ</p><h2 id="ontology-title">Файлы Turtle</h2>
             <p className="panel-subtitle">{dashboardSource ?
-              'Для этого файла сохраните Turtle и подготовьте выпуск в панели классификации «Пульса сделок».' :
+              'Сохраните Turtle и выберите дашборд в панели выпуска.' :
               'Помощник предлагает правки. Вы применяете их, сохраняете файл и отдельно публикуете граф.'}</p></div></div>
           <div className="ontology-workspace">
             <aside className="ontology-sidebar">

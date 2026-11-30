@@ -235,6 +235,186 @@ test('a signed-in viewer can preview, activate and roll back without the ontolog
   await expect(page.getByText('Активный профиль · Профиль из сборки')).toBeVisible();
 });
 
+test('the Leads release sends one generation to both existing data paths', async ({ page }) => {
+  const slug = 'dashboard-leads-test';
+  const sha = 'a'.repeat(64);
+  const generation = 'b'.repeat(64);
+  const asOf = '2026-11-30T12:00:00+00:00';
+  const lead = { iri: 'urn:crm-pulse:dashboard-class:WebsiteLead', label: 'Лиды с сайта' };
+  const deal = { iri: 'urn:crm-pulse:dashboard-class:WonDeal', label: 'Успешные сделки' };
+  const classes = { reportable_lead: lead, conversion_deal: deal };
+  const responseRule = {
+    deadline_minutes: 90, event_kind: 'call', link_mode: 'owner', completed_only: true, direction: 'outgoing',
+    calendar: {
+      timezone: 'Europe/Moscow',
+      intervals: [{ weekday: 1, start: '09:00', end: '12:00' }, { weekday: 1, start: '13:00', end: '18:00' },
+        ...[2, 3, 4, 5].map(weekday => ({ weekday, start: '09:00', end: '18:00' }))],
+      holidays: ['2027-01-01'],
+    },
+  };
+  let active = false;
+  await page.route('**/api/ontologies', route => route.fulfill({ json: {
+    dashboard_releases_enabled: true, ontologies: [{ slug, filename: `${slug}.ttl` }],
+  } }));
+  await page.route(`**/api/ontologies/${slug}`, route => route.fulfill({ json: {
+    slug, filename: `${slug}.ttl`, sha256: sha, text: '# Saved definitions',
+  } }));
+  await page.route('**/api/ontologies/quarantine', route => route.fulfill({ json: { items: [] } }));
+  await page.route('**/api/ontology-assistant/config', route => route.fulfill({ json: { enabled: false } }));
+  await page.route('**/api/dashboard-classifications/*', route => {
+    const action = new URL(route.request().url()).pathname.split('/').at(-1);
+    const body = route.request().postDataJSON();
+    expect(body.page).toBe('leads');
+    if (action === 'classes') return route.fulfill({ json: {
+      reportable_lead: [{ iri: 'builtin-lead', label: 'Все лиды' }, lead],
+      conversion_deal: [{ iri: 'builtin-deal', label: 'Сделки стадии P' }, deal],
+    } });
+    if (action === 'preview') {
+      expect(body).toEqual({ page: 'leads', slug, source_sha: sha, category: 'all',
+        lead_class_iri: lead.iri, conversion_class_iri: deal.iri, response_rule: responseRule });
+      return route.fulfill({ json: { preview_id: 'c'.repeat(64), expires: 2200000000,
+        before: { created_30d: 20 }, after: { created_30d: 8, sla_unknown_count: 2 },
+        candidate_response_rule: responseRule, before_classes: classes, candidate_classes: classes } });
+    }
+    if (action === 'activate') {
+      active = true;
+      return route.fulfill({ json: { release_id: generation } });
+    }
+    return route.fulfill({ json: { active_release: active ? generation : 'bundled',
+      history: active ? [{ id: generation, label: 'Лиды с сайта · Успешные сделки', slug, sha, current_at: 1700000000 }] : [] } });
+  });
+  await page.route('**/api/dashboard-schema?page=leads', route => route.fulfill({ json: {
+    schema_version: 1, page: 'leads', generation, classifications: classes, response_rule: responseRule,
+  } }));
+  await page.route('**/api/lead-pulse*', route => {
+    expect(new URL(route.request().url()).searchParams.get('generation')).toBe(generation);
+    return route.fulfill({ json: { as_of: asOf,
+      summary: { created_30d: 8, sla_met_count: 1, sla_eligible_count: 3, sla_unknown_count: 2, red_count: 1 },
+      red_leads: [{ uri: 'urn:test:lead', title: 'Лид из класса' }] } });
+  });
+  const conversionCategories: string[] = [];
+  await page.route('**/api/lead-conversion-trend?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get('generation')).toBe(generation);
+    expect(params.get('as_of')).toBe(asOf);
+    conversionCategories.push(params.get('category')!);
+    return route.fulfill({ json: { categories: [{ id: '7', name: 'Продажи' }], conversion_trend: [] } });
+  });
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto('/ontologies');
+  await page.getByRole('button', { name: `${slug}.ttl` }).click();
+  await page.getByRole('combobox', { name: 'Дашборд', exact: true }).selectOption('leads');
+  await page.getByRole('button', { name: 'Загрузить классы' }).click();
+  await page.getByRole('combobox', { name: 'Класс лидов', exact: true }).selectOption(lead.iri);
+  await page.getByRole('combobox', { name: 'Класс сделок для конверсии', exact: true }).selectOption(deal.iri);
+  await page.getByRole('combobox', { name: 'Определение первой реакции и SLA', exact: true }).selectOption('manual');
+  await page.getByRole('spinbutton', { name: 'Срок SLA, мин.' }).fill('90');
+  await page.getByRole('combobox', { name: 'Как считать срок' }).selectOption('working');
+  await page.getByLabel('Понедельник', { exact: true }).fill('09:00–12:00, 13:00–18:00');
+  await page.getByLabel('Праздничные даты').fill('2027-02-29');
+  await expect(page.getByRole('button', { name: 'Предпросмотр', exact: true })).toBeDisabled();
+  await page.getByLabel('Праздничные даты').fill('2027-01-01');
+  await page.getByRole('button', { name: 'Предпросмотр', exact: true }).click();
+  await expect(page.getByRole('row', { name: 'Поступило за 30 дней 20 8' })).toBeVisible();
+  await expect(page.getByRole('row', { name: /Лидов с неопределённым SLA.+2/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Активировать классификацию' }).click();
+  await expect(page.getByText('Активный профиль · Лиды с сайта · Успешные сделки')).toBeVisible();
+
+  await page.goto('/leads');
+  await expect(page.locator('#leads-title')).toContainText(lead.label);
+  await expect(page.getByText('Лид из класса')).toBeVisible();
+  await expect(page.locator('#created-30d')).toHaveText('8');
+  await expect(page.getByText('Первая активность за 90 раб. мин.', { exact: true })).toBeVisible();
+  await expect(page.locator('#sla-within-2h')).toHaveText('Нет данных');
+  await page.getByRole('combobox', { name: 'Фильтр по воронке' }).selectOption('7');
+  await expect.poll(() => conversionCategories).toEqual(['all', '7']);
+  await page.locator('#summaries-tab').click();
+  await expect(page.locator('#leads-conversion-trend')).toContainText(deal.label);
+  await expect(page.locator('#response-trend-title')).toContainText('90 раб. мин.');
+});
+
+test('the Employees release feeds the journal, portfolio and chart with one profile', async ({ page }) => {
+  const slug = 'dashboard-employees-test';
+  const sha = 'a'.repeat(64);
+  const generation = 'e'.repeat(64);
+  const asOf = '2026-11-30T12:00:00+00:00';
+  const activeUsers = { iri: 'urn:crm-pulse:dashboard-class:ActiveUser', label: 'Действующие сотрудники' };
+  const standardUser = { iri: 'builtin-user', label: 'Все сотрудники' };
+  const classes = {
+    reportable_user: activeUsers, portfolio_deal: { iri: 'builtin-portfolio', label: 'Сделки стадии P' },
+    reportable_lead: { iri: 'builtin-lead', label: 'Все лиды' },
+    conversion_deal: { iri: 'builtin-target', label: 'Сделки для конверсии' },
+  };
+  let active = false;
+  await page.route('**/api/ontologies', route => route.fulfill({ json: {
+    dashboard_releases_enabled: true, ontologies: [{ slug, filename: `${slug}.ttl` }],
+  } }));
+  await page.route(`**/api/ontologies/${slug}`, route => route.fulfill({ json: {
+    slug, filename: `${slug}.ttl`, sha256: sha, text: '# Saved definitions',
+  } }));
+  await page.route('**/api/ontologies/quarantine', route => route.fulfill({ json: { items: [] } }));
+  await page.route('**/api/ontology-assistant/config', route => route.fulfill({ json: { enabled: false } }));
+  await page.route('**/api/dashboard-classifications/*', route => {
+    const action = new URL(route.request().url()).pathname.split('/').at(-1);
+    const body = route.request().postDataJSON();
+    expect(body.page).toBe('employees');
+    if (action === 'classes') return route.fulfill({ json: {
+      reportable_user: [standardUser, activeUsers], portfolio_deal: [classes.portfolio_deal],
+      reportable_lead: [classes.reportable_lead], conversion_deal: [classes.conversion_deal],
+    } });
+    if (action === 'preview') {
+      expect(body).toEqual({ page: 'employees', slug, source_sha: sha, category: 'all', user_class_iri: activeUsers.iri,
+        portfolio_class_iri: classes.portfolio_deal.iri, lead_class_iri: classes.reportable_lead.iri,
+        conversion_class_iri: classes.conversion_deal.iri });
+      return route.fulfill({ json: { preview_id: 'c'.repeat(64), expires: 2200000000,
+        before: { journal_employees: 20 }, after: { journal_employees: 8 },
+        before_classes: { ...classes, reportable_user: standardUser }, candidate_classes: classes } });
+    }
+    if (action === 'activate') {
+      active = true;
+      return route.fulfill({ json: { release_id: generation } });
+    }
+    return route.fulfill({ json: { active_release: active ? generation : 'bundled',
+      history: active ? [{ id: generation, label: activeUsers.label, slug, sha, current_at: 1700000000 }] : [] } });
+  });
+  await page.route('**/api/dashboard-schema?page=employees', route => route.fulfill({ json: {
+    schema_version: 1, page: 'employees', generation: active ? generation : 0, classifications: classes,
+  } }));
+  await page.route('**/api/employee-portfolio?*', route => {
+    expect(new URL(route.request().url()).searchParams.get('generation')).toBe(generation);
+    return route.fulfill({ json: { available: true, as_of: asOf, categories: [], employees: [
+      { uri: 'urn:test:user', name: 'Сотрудник из класса', active_deals: 3 },
+    ] } });
+  });
+  await page.route('**/api/employee-recent-activities?*', route => {
+    expect(new URL(route.request().url()).searchParams.get('generation')).toBe(generation);
+    return route.fulfill({ json: { employees: [], activities: [{ uri: 'urn:activity', subject: 'Звонок сотрудника' }] } });
+  });
+  await page.route('**/api/lead-employee-pulse?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get('generation')).toBe(generation);
+    expect(params.get('as_of')).toBe(asOf);
+    return route.fulfill({ json: { employees: [], employee_trend: [] } });
+  });
+
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto('/ontologies');
+  await page.getByRole('button', { name: `${slug}.ttl` }).click();
+  await page.getByRole('combobox', { name: 'Дашборд', exact: true }).selectOption('employees');
+  await page.getByRole('button', { name: 'Загрузить классы' }).click();
+  await page.getByRole('combobox', { name: 'Класс сотрудников', exact: true }).selectOption(activeUsers.iri);
+  await page.getByRole('button', { name: 'Предпросмотр', exact: true }).click();
+  await expect(page.getByRole('row', { name: 'Сотрудников в фильтре журнала 20 8' })).toBeVisible();
+  await page.getByRole('button', { name: 'Активировать классификацию' }).click();
+  await expect(page.getByText('Активный профиль · Действующие сотрудники')).toBeVisible();
+  await page.goto('/employees');
+  await expect(page.getByText('Сотрудник из класса')).toBeVisible();
+  await page.locator('#toggle-employee-activities').click();
+  await expect(page.getByText('Звонок сотрудника')).toBeVisible();
+  await page.locator('#summaries-tab').click();
+  await expect(page.locator('#employees-pulse')).toContainText(activeUsers.label);
+});
+
 for (const mode of ['react', 'legacy'] as const) {
   test(`ontology quick task fills an editable prompt and waits for submission (${mode})`, async ({ page }) => {
     if (mode === 'legacy') {

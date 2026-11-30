@@ -1,0 +1,26 @@
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix b24: <https://example.org/bitrix24#> .
+@prefix cls: <urn:crm-pulse:dashboard-class:> .
+@prefix dash: <urn:crm-pulse:dashboard:> .
+
+<urn:bitrix24:ontology:dashboard-leads-sla-test> a owl:Ontology .
+
+cls:NewLeads a owl:Class ;
+    rdfs:label "Лиды со статусом NEW"@ru ;
+    owl:equivalentClass [
+        owl:intersectionOf (
+            b24:Lead
+            [ a owl:Restriction ;
+              owl:onProperty b24:statusCode ;
+              owl:hasValue "NEW" ]
+        )
+    ] .
+
+cls:OutboundCall120 a dash:LeadResponseSla ;
+    rdfs:label "Завершённый исходящий звонок за 120 минут"@ru ;
+    dash:deadlineMinutes 120 ;
+    dash:eventKind "call" ;
+    dash:linkMode "either" ;
+    dash:completedOnly true ;
+    dash:direction "outgoing" .

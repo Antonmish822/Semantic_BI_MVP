@@ -16,7 +16,20 @@ dashclass:PulseDeals_ActiveDeal a owl:Class ;
             b24:Deal
             [ a owl:Restriction ;
               owl:onProperty b24:stageSemantic ;
-              owl:hasValue "${STAGE_SEMANTIC_VALUE}" ]
+              owl:hasValue "P" ]
+        )
+    ] .
+
+dashclass:PulseDeals_SuccessfulDeal a owl:Class ;
+    rdfs:subClassOf b24:Deal ;
+    rdfs:label "Успешные сделки для профиля «Пульс сделок»"@ru ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:intersectionOf (
+            b24:Deal
+            [ a owl:Restriction ;
+              owl:onProperty b24:stageSemantic ;
+              owl:hasValue "S" ]
         )
     ] .
 

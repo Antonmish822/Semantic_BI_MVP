@@ -9,7 +9,8 @@ from rdflib import Graph, Literal, OWL, RDF, RDFS, URIRef
 
 from common.paths import RESOURCES_DIR
 from common.dashboard_releases import DASHBOARD_CLASS_PREFIX, ReleaseStore, enabled as releases_enabled
-from services.analytics.deal_classification import B24, DealClassification, compile_deal_classification
+from services.analytics.deal_classification import (B24, DealClassification, compile_deal_classification,
+                                                   compile_lead_classification, compile_user_classification)
 from services.analytics.deal_risk import DASH, RULE_TYPES, RollingInactivity, compile_red_rule
 
 ROLES = {
@@ -29,7 +30,13 @@ def inspect_dashboard_definitions(graph: Graph) -> dict[str, list[dict]]:
             try:
                 classification = compile_deal_classification(graph, iri)
             except ValueError as exc:
-                issues.append({"label": graph.namespace_manager.normalizeUri(iri), "message": str(exc)})
+                try:
+                    compile_lead_classification(graph, iri)
+                except ValueError:
+                    try:
+                        compile_user_classification(graph, iri)
+                    except ValueError:
+                        issues.append({"label": graph.namespace_manager.normalizeUri(iri), "message": str(exc)})
             else:
                 classes.append({"iri": str(iri), "label": classification.label})
 

@@ -24,8 +24,11 @@ def enabled() -> bool:
 
 
 class ReleaseStore:
-    def __init__(self, path: Path | None = None):
-        self.path = path or Path(os.environ.get("DASHBOARD_RELEASE_DB", "/app/dashboard-releases/releases.sqlite3"))
+    def __init__(self, path: Path | None = None, *, page: str = "deals"):
+        if page not in {"deals", "leads", "employees"}:
+            raise ValueError("Unknown dashboard release page")
+        base = path or Path(os.environ.get("DASHBOARD_RELEASE_DB", "/app/dashboard-releases/releases.sqlite3"))
+        self.path = base if page == "deals" else base.with_name(f"{base.stem}.{page}{base.suffix}")
 
     @contextmanager
     def _write(self):

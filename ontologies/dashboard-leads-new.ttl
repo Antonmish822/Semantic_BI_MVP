@@ -1,0 +1,32 @@
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix b24: <https://example.org/bitrix24#> .
+@prefix cls: <urn:crm-pulse:dashboard-class:> .
+
+<urn:bitrix24:ontology:dashboard-leads-new> a owl:Ontology .
+
+cls:NewLeads a owl:Class ;
+    rdfs:label "Лиды со статусом NEW"@ru ;
+    owl:equivalentClass [
+        owl:intersectionOf (
+            b24:Lead
+            [ a owl:Restriction ;
+              owl:onProperty b24:statusCode ;
+              owl:hasValue "NEW" ]
+        )
+    ] .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix b24: <https://example.org/bitrix24#> .
+@prefix cls: <urn:crm-pulse:dashboard-class:> .
+
+cls:WonDeals a owl:Class ;
+    rdfs:label "Успешные сделки для конверсии"@ru ;
+    owl:equivalentClass [
+        owl:intersectionOf (
+            b24:Deal
+            [ a owl:Restriction ;
+              owl:onProperty b24:stageSemantic ;
+              owl:hasValue "S" ]
+        )
+    ] .
