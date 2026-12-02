@@ -4,7 +4,7 @@ import { apiJson, type ActivityDistribution } from './api';
 import { activityLinks, describeRedDealRule, describeLeadResponse, eventKinds, isHolidayDate, isWorkInterval,
   leadActivityLinks, responseDirections, type ActivityRedRule, type LeadResponseRule, type LeadWorkCalendar,
   type RedDealRule } from './dashboardSchema';
-import { formatDuration } from './TrendChart';
+import { formatDuration, TrendChart } from './TrendChart';
 
 type Choice = { iri: string; label: string };
 type RuleChoice = Choice & { rule: RedDealRule };
@@ -291,6 +291,7 @@ type RolePreview = {
 };
 
 const weekdays = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+const slaPercent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
 
 function WorkCalendarDetails({ calendar }: { calendar?: LeadWorkCalendar }) {
   if (!calendar) return null;
@@ -303,6 +304,101 @@ function WorkCalendarDetails({ calendar }: { calendar?: LeadWorkCalendar }) {
     })}</ul>
     {!!calendar.holidays.length && <p>Праздничные даты · {calendar.holidays.join(', ')}</p>}
   </details>;
+}
+
+type SlaPoint = {
+  date: string; sla_ratio: number | null; sla_met_count: number; sla_unknown_count: number;
+  sla_eligible_count: number; average_response_minutes: number | null; response_sample_size: number;
+};
+type SlaComparison = {
+  as_of: string; cohort: Choice; activity_coverage: { from: string; through: string } | null;
+  series: [{ rule: LeadResponseRule; standard: boolean; trend: SlaPoint[] },
+    { rule: LeadResponseRule; standard: boolean; trend: SlaPoint[] }];
+};
+
+function LeadSlaComparison({ history, busy, run }: {
+  history: History; busy: boolean; run: (action: (signal: AbortSignal) => Promise<void>) => Promise<void>;
+}) {
+  const [first, setFirst] = useState('');
+  const [second, setSecond] = useState('');
+  const latestDay = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const [day, setDay] = useState(latestDay);
+  const [result, setResult] = useState<SlaComparison>();
+  const options = new Map(history.history.map((release) => [release.id,
+    `${release.label ?? 'Профиль из сборки'} · ${new Date(release.current_at * 1000).toLocaleString('ru-RU')} · ${release.id.slice(0, 8)}`]));
+  options.set('bundled', 'Профиль из сборки');
+  const firstRelease = options.has(first) ? first : history.active_release;
+  const secondRelease = options.has(second) ? second : Array.from(options.keys()).find((id) => id !== firstRelease) ?? '';
+  const roles = ['Основной выпуск', 'Второй выпуск'];
+  const formatSlaRatio = (value: number | null) => value === null ? 'Нет данных' : slaPercent.format(value);
+
+  if (options.size < 2) return null;
+  return <section aria-labelledby="lead-sla-comparison-title">
+    <h3 id="lead-sla-comparison-title">Сравнение версий SLA</h3>
+    <p className="panel-subtitle">Обе формулы считаются для класса лидов основного выпуска. Дедлайны каждой формулы определяют,
+      сколько лидов войдёт в расчёт доли.</p>
+    <div className="header-actions">
+      <label>Основной выпуск <select value={firstRelease} disabled={busy}
+        onChange={(event) => { setFirst(event.target.value); setResult(undefined); }}>
+        {[...options].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select></label>
+      <label>Второй выпуск <select value={secondRelease} disabled={busy}
+        onChange={(event) => { setSecond(event.target.value); setResult(undefined); }}>
+        {[...options].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select></label>
+      <label>Дата среза (UTC) <input type="date" value={day} max={latestDay} disabled={busy}
+        onChange={(event) => { setDay(event.target.value); setResult(undefined); }}/></label>
+      <button type="button" className="secondary-button"
+        disabled={busy || firstRelease === secondRelease || !isHolidayDate(day) || day > latestDay}
+        onClick={() => void run(async (signal) => {
+          setResult(undefined);
+          const value = await releaseApi<SlaComparison>('compare-sla', signal, {
+            first_release: firstRelease, second_release: secondRelease, day,
+          }, 'leads');
+          if (!signal.aborted) setResult(value);
+        })}>Сравнить SLA</button>
+    </div>
+    {result && <>
+      <p>Класс лидов · {result.cohort.label} · Срез на конец {result.as_of.slice(0, 10)} по UTC</p>
+      <p className="panel-subtitle">Для пересчёта используются события до даты среза и значения полей CRM, доступные сейчас.
+        {result.activity_coverage ? ` Покрытие активностей по манифесту · ${result.activity_coverage.from} — ${result.activity_coverage.through}.`
+          : ' Подтверждённое покрытие активностей отсутствует. Сравнение показывает найденные реакции и число неизвестных исходов.'}</p>
+      {result.series.some(({ standard }) => standard) && <p className="panel-subtitle">
+        Штатные два часа пересчитываются по тем же требованиям к полноте данных, что пользовательское правило.
+      </p>}
+      <div className="table-wrap"><table>
+        <caption>Показатели на дату среза за 30 дней</caption>
+        <thead><tr><th scope="col">Показатель</th>{roles.map((role) => <th scope="col" key={role}>{role}</th>)}</tr></thead>
+        <tbody>
+          <tr><th scope="row">Правило</th>{result.series.map(({ rule }, index) => <td key={roles[index]}>
+            {formatNumber(rule.deadline_minutes)} {rule.calendar ? 'раб. мин.' : 'мин.'} · {describeLeadResponse(rule)}
+            <WorkCalendarDetails calendar={rule.calendar}/>
+          </td>)}</tr>
+          {([
+            ['Доля реакций в срок', (point: SlaPoint) => formatSlaRatio(point.sla_ratio)],
+            ['Подтверждённые реакции в срок', (point: SlaPoint) => formatNumber(point.sla_met_count)],
+            ['Лиды с истёкшим сроком', (point: SlaPoint) => formatNumber(point.sla_eligible_count)],
+            ['Неизвестный исход SLA', (point: SlaPoint) => formatNumber(point.sla_unknown_count)],
+            ['Среднее время реакции', (point: SlaPoint) => formatDuration(point.average_response_minutes)],
+            ['Лиды в расчёте среднего', (point: SlaPoint) => formatNumber(point.response_sample_size)],
+          ] as const).map(([label, format]) => <tr key={label}>
+            <th scope="row">{label}</th>
+            {result.series.map(({ trend }, index) => <td key={roles[index]}>{format(trend[trend.length - 1])}</td>)}
+          </tr>)}
+        </tbody>
+      </table></div>
+      <details>
+        <summary>Тренды доли реакций в срок за 90 дней</summary>
+        {result.series.map(({ trend }, index) => <div key={roles[index]}>
+          <h4>{roles[index]}</h4>
+          <TrendChart id={`sla-comparison-${index}`} label={`Доля реакций в срок · ${roles[index]}`}
+            empty="Нет подтверждённых долей за период." ceiling={1} tickLabel={formatSlaRatio}
+            points={trend.map((point) => ({ date: point.date, value: point.sla_ratio,
+              tooltip: (date) => `${date} · ${formatSlaRatio(point.sla_ratio)} · ${point.sla_met_count} из ${point.sla_eligible_count}` }))}/>
+        </div>)}
+      </details>
+    </>}
+  </section>;
 }
 
 function RoleReleasePanel({ page, slug, sourceSha, dirty }: ReleaseProps & { page: 'leads' | 'employees' }) {
@@ -494,6 +590,7 @@ function RoleReleasePanel({ page, slug, sourceSha, dirty }: ReleaseProps & { pag
       </li>)}</ul>}
       {active?.slug && <button type="button" className="secondary-button" disabled={busy}
         onClick={() => commit('rollback', { target: 'bundled', expected_release: history.active_release })}>Вернуть профиль из сборки</button>}
+      {page === 'leads' && <LeadSlaComparison key={history.active_release} history={history} busy={busy} run={run}/>}
     </>}
     {feedback && <p role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
   </section>;

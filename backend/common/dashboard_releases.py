@@ -43,15 +43,21 @@ class ReleaseStore:
             conn.execute("BEGIN IMMEDIATE")
             yield conn
 
-    def _read(self, limit: int) -> list[dict]:
+    def _read(self, limit: int, release_id: str | None = None) -> list[dict]:
         if not self.path.is_file():
             return []
         with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
             conn.row_factory = sqlite3.Row
+            if release_id is not None:
+                return [dict(row) for row in conn.execute("SELECT * FROM releases WHERE id = ?", (release_id,))]
             return [dict(row) for row in conn.execute("SELECT * FROM releases ORDER BY seq DESC LIMIT ?", (limit,))]
 
     def active(self) -> dict | None:
         rows = self._read(1)
+        return rows[0] if rows else None
+
+    def snapshot(self, release_id: str) -> dict | None:
+        rows = self._read(1, release_id)
         return rows[0] if rows else None
 
     def history(self) -> list[dict]:

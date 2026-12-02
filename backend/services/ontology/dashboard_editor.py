@@ -1,6 +1,6 @@
 """Prepare and activate deal dashboard profiles from saved ontology revisions."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
 import os
 import re
@@ -8,6 +8,7 @@ import sqlite3
 
 from fastapi.responses import JSONResponse
 from rdflib import Literal, OWL, RDF, RDFS, URIRef
+from rdflib.exceptions import ParserError
 
 from common.dashboard_releases import (BUNDLED, DASHBOARD_CLASS_PREFIX, DASHBOARD_SLUG_PREFIX,
                                        ReleaseConflict, ReleaseStore, enabled)
@@ -20,12 +21,14 @@ from services.analytics.deal_classification import VALUE_CODE
 from services.analytics.deal_risk import ActivityInactivity, RollingInactivity, add_red_rule, red_rule_from_dict
 from services.analytics.domain import GRAPH_QUERY_EXCEPTIONS, create_store_client
 from services.analytics.employees_profile import EMPLOYEE_ROLES, EmployeesProfile, compile_employees_release
-from services.analytics.lead_response import response_context
+from services.analytics.lead_response import (RESPONSE_COHORT_DAYS, RESPONSE_TREND_DAYS, compare_lead_sla,
+                                              response_context)
 from services.analytics.lead_response_rule import LeadResponseRule, add_lead_response_rule, compile_lead_response_rule
 from services.analytics.leads_profile import LEAD_ROLES, LeadsProfile, compile_leads_release
 
 
 HEX_ID = re.compile(r"[a-f0-9]{64}")
+STANDARD_LEAD_RESPONSE = LeadResponseRule(120, "any", "owner", False, "any")
 
 
 def _field(data: dict, key: str, pattern=HEX_ID) -> str:
@@ -238,6 +241,56 @@ def _preview_roles(page, releases, directory, actor, payload):
             "before_response_rule": baseline.schema.get("response_rule"), "candidate_response_rule": candidate.schema.get("response_rule")}
 
 
+def _comparison_version(releases, release_id, scope):
+    profile, current_at = LeadsProfile(), None
+    if release_id != BUNDLED:
+        snapshot = releases.snapshot(release_id)
+        if snapshot is None:
+            raise OntologyError(404, "Выпуск «Пульса лидов» не найден")
+        current_at = snapshot["current_at"]
+        if snapshot["ttl"]:
+            if snapshot["scope"] != scope:
+                raise ReleaseConflict("Выпуск принадлежит другому источнику данных")
+            try:
+                profile = compile_leads_release(snapshot["ttl"], release_id)
+            except (ValueError, SyntaxError, ParserError) as exc:
+                raise OntologyError(503, "Снимок выпуска недоступен") from exc
+    rule = profile.response_rule or STANDARD_LEAD_RESPONSE
+    return profile, rule, {"id": release_id, "current_at": current_at, "rule": rule.as_dict(),
+                           "standard": profile.response_rule is None}
+
+
+def _compare_sla(releases, payload):
+    if set(payload) != {"first_release", "second_release", "day"}:
+        raise OntologyError(400, "Выберите два выпуска и дату среза")
+    release_ids = [BUNDLED if payload[field] == BUNDLED else _field(payload, field)
+                   for field in ("first_release", "second_release")]
+    if len(set(release_ids)) != 2:
+        raise OntologyError(400, "Выберите два разных выпуска")
+    now = datetime.now(timezone.utc)
+    raw_day = payload["day"]
+    try:
+        day = date.fromisoformat(raw_day)
+        if day.isoformat() != raw_day or day < date.min + timedelta(days=RESPONSE_TREND_DAYS + RESPONSE_COHORT_DAYS - 1):
+            raise ValueError
+    except (TypeError, ValueError) as exc:
+        raise OntologyError(400, "Укажите дату среза в формате ГГГГ-ММ-ДД") from exc
+    if day >= now.date():
+        raise OntologyError(400, "Укажите завершившийся день по UTC")
+    as_of = datetime.combine(day, time.max, tzinfo=timezone.utc)
+    store = create_store_client()
+    store.timeout = min(store.timeout, 8.0)
+    scope = release_scope(store)
+    first, first_rule, first_version = _comparison_version(releases, release_ids[0], scope)
+    _, second_rule, second_version = _comparison_version(releases, release_ids[1], scope)
+    coverage = read_activity_coverage(store, now)
+    baseline, candidate = compare_lead_sla(store, first.lead_class, first_rule, second_rule, as_of, coverage)
+    return {"as_of": as_of.isoformat(), "cohort": first.schema["classifications"]["reportable_lead"],
+            "activity_coverage": ({"from": coverage.start.isoformat(), "through": coverage.through.isoformat()}
+                                  if coverage else None),
+            "series": [{**first_version, "trend": baseline}, {**second_version, "trend": candidate}]}
+
+
 def handle_dashboard_editor(action: str, actor: str, payload: dict, directory):
     try:
         page = payload.get("page", "deals")
@@ -265,6 +318,8 @@ def handle_dashboard_editor(action: str, actor: str, payload: dict, directory):
             history = releases.history()
             return {"active_release": releases.identifier(history[0] if history else None),
                     "history": history}
+        if action == "compare-sla" and page == "leads":
+            return _compare_sla(releases, payload)
         if action not in {"activate", "rollback"}:
             raise OntologyError(404, "Операция с профилем не найдена")
         scope = release_scope(create_store_client())

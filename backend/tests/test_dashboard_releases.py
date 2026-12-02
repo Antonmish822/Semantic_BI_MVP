@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -356,6 +357,59 @@ dash:inactivityDays a owl:DatatypeProperty .
                                                   "expected_release": activated.json()["release_id"]})
             self.assertEqual(rolled_back.status_code, 200, rolled_back.text)
             self.assertEqual(self.analytics.get("/api/dashboard-schema?page=leads").json()["response_rule"], RULE.as_dict())
+
+    def test_compare_sla_reads_saved_versions_and_one_coverage_without_activating(self):
+        from services.analytics.activity_coverage import ActivityCoverage
+        from tests.test_classified_leads import CLASSES, LEAD
+        from tests.test_lead_response import RULE
+
+        self.sha = save_text(self.directory, SLUG, TTL + CLASSES, self.sha)
+        draft = {"page": "leads", "slug": SLUG, "source_sha": self.sha, "category": "all",
+                 "lead_class_iri": str(LEAD), "conversion_class_iri": "https://example.org/bitrix24#ActiveDeal"}
+        with patch("services.analytics.leads_profile.read_lead_response",
+                   return_value={"summary": {}, "red_leads": []}):
+            preview = self.post("preview", {**draft, "response_rule": RULE.as_dict()})
+            self.assertEqual(preview.status_code, 200, preview.text)
+            published = self.post("activate", {"page": "leads", "preview_id": preview.json()["preview_id"]})
+            self.assertEqual(published.status_code, 200, published.text)
+        release_id = published.json()["release_id"]
+        rolled_back = self.post("rollback", {"page": "leads", "target": "bundled", "expected_release": release_id})
+        self.assertEqual(rolled_back.status_code, 200, rolled_back.text)
+        save_text(self.directory, SLUG, TTL, self.sha)
+        payload = {"page": "leads", "first_release": release_id, "second_release": "bundled", "day": "2025-11-30"}
+        coverage = ActivityCoverage(datetime(2025, 11, 1, tzinfo=timezone.utc),
+                                    datetime(2025, 12, 1, tzinfo=timezone.utc), "test")
+        with patch.object(dashboard_editor, "read_activity_coverage", return_value=coverage) as read_coverage, \
+                patch.object(dashboard_editor, "compare_lead_sla", return_value=([{"sla_ratio": None}], [{"sla_ratio": 1}])) as compare:
+            response = self.post("compare-sla", payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            result = response.json()
+            self.assertEqual(result["cohort"]["iri"], str(LEAD))
+            self.assertEqual(result["as_of"], "2025-11-30T23:59:59.999999+00:00")
+            self.assertEqual(result["series"][0]["rule"], RULE.as_dict())
+            self.assertTrue(result["series"][1]["standard"])
+            _, lead_class, first, second, as_of, used_coverage = compare.call_args.args
+            self.assertEqual(lead_class.iri, LEAD)
+            self.assertEqual(first, RULE)
+            self.assertEqual(second.link_mode, "owner")
+            self.assertEqual(as_of.isoformat(), result["as_of"])
+            self.assertIs(used_coverage, coverage)
+            self.assertGreater(read_coverage.call_args.args[1], coverage.through)
+            self.assertEqual(self.post("compare-sla", payload, ADMIN).status_code, 403)
+            self.assertEqual(self.post("compare-sla", {**payload, "page": "deals"}).status_code, 404)
+            self.assertEqual(self.post("compare-sla", {**payload, "second_release": "f" * 64}).status_code, 404)
+            self.assertEqual(self.post("compare-sla", {**payload, "second_release": release_id}).status_code, 400)
+            self.assertEqual(self.post("compare-sla", {**payload, "day": "2025-02-29"}).status_code, 400)
+            today = datetime.now(timezone.utc).date().isoformat()
+            self.assertEqual(self.post("compare-sla", {**payload, "day": today}).status_code, 400)
+            other_store = FixtureStore()
+            other_store.graph_prefix = "urn:test:other:"
+            with patch.object(dashboard_editor, "create_store_client", return_value=other_store):
+                self.assertEqual(self.post("compare-sla", payload).status_code, 409)
+            compare.assert_called_once()
+        history = self.post("history", {"page": "leads"}).json()
+        self.assertEqual(history["active_release"], rolled_back.json()["release_id"])
+        self.assertEqual(len(history["history"]), 2)
 
     def test_permissions_source_staleness_and_competing_previews(self):
         draft = {"slug": SLUG, "source_sha": self.sha}

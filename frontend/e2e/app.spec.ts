@@ -280,6 +280,17 @@ test('the Leads release sends one generation to both existing data paths', async
       active = true;
       return route.fulfill({ json: { release_id: generation } });
     }
+    if (action === 'compare-sla') {
+      expect(body).toEqual({ page: 'leads', first_release: generation, second_release: 'bundled', day: '2025-11-30' });
+      const point = { date: body.day, sla_ratio: null, sla_met_count: 1, sla_eligible_count: 3,
+        sla_unknown_count: 2, average_response_minutes: null, response_sample_size: 0 };
+      return route.fulfill({ json: { as_of: '2025-11-30T23:59:59.999999+00:00', cohort: lead, activity_coverage: null,
+        series: [
+          { rule: responseRule, standard: false, trend: [point] },
+          { rule: { deadline_minutes: 120, event_kind: 'any', link_mode: 'owner', completed_only: false, direction: 'any' },
+            standard: true, trend: [{ ...point, sla_ratio: 0.5, sla_met_count: 2, sla_eligible_count: 4, sla_unknown_count: 0 }] },
+        ] } });
+    }
     return route.fulfill({ json: { active_release: active ? generation : 'bundled',
       history: active ? [{ id: generation, label: 'Лиды с сайта · Успешные сделки', slug, sha, current_at: 1700000000 }] : [] } });
   });
@@ -319,6 +330,13 @@ test('the Leads release sends one generation to both existing data paths', async
   await expect(page.getByRole('row', { name: /Лидов с неопределённым SLA.+2/ })).toBeVisible();
   await page.getByRole('button', { name: 'Активировать классификацию' }).click();
   await expect(page.getByText('Активный профиль · Лиды с сайта · Успешные сделки')).toBeVisible();
+  await page.getByLabel('Дата среза (UTC)').fill('2025-11-30');
+  await page.getByRole('button', { name: 'Сравнить SLA' }).click();
+  await expect(page.getByText('Класс лидов · Лиды с сайта · Срез на конец 2025-11-30 по UTC')).toBeVisible();
+  await expect(page.getByRole('row', { name: /Доля реакций в срок Нет данных 50/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'Неизвестный исход SLA 2 0' })).toBeVisible();
+  await page.getByText('Тренды доли реакций в срок за 90 дней', { exact: true }).click();
+  await expect(page.getByRole('img', { name: 'Доля реакций в срок · Второй выпуск' })).toBeVisible();
 
   await page.goto('/leads');
   await expect(page.locator('#leads-title')).toContainText(lead.label);

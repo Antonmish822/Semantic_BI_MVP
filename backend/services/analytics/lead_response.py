@@ -1,6 +1,6 @@
 """Use one evidence-based response status in the Leads KPI, trend and queue."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from rdflib import URIRef
@@ -15,6 +15,8 @@ from services.analytics.sla_calendar import WorkDeadlineIndex
 
 
 MAX_FACT_ROWS = 50_000
+RESPONSE_TREND_DAYS = 90
+RESPONSE_COHORT_DAYS = 30
 OWNER_LINK = "{ ?event b24:owner ?lead . OPTIONAL { ?event b24:ownerTypeId ?owner_type_raw } }"
 BINDING_LINK = "{ ?event b24:bindingLead ?lead . BIND(true AS ?binding_found) }"
 
@@ -108,26 +110,28 @@ def _lead_observations(store, lead_class: EntityClassification | None, as_of: da
     return observations, invalid_starts
 
 
-def _activity_rows(store, lead_class: EntityClassification | None, rule: LeadResponseRule):
+def _activity_rows(store, lead_class: EntityClassification | None, *rules: LeadResponseRule):
     prefix = store.graph_prefix
     conditions = _class_patterns("?lead", lead_class) if lead_class else ""
     links = {"owner": OWNER_LINK, "binding": BINDING_LINK, "either": f"{OWNER_LINK} UNION {BINDING_LINK}"}
+    by_mode = {mode: [] for mode in sorted({rule.link_mode for rule in rules})}
+    link_patterns = " UNION ".join(f'{{ {{ {links[mode]} }} BIND("{mode}" AS ?link_mode) }}' for mode in by_mode)
     fields = {"created": "createdAt", "owner_type": "ownerTypeId"}
-    if rule.event_kind != "any":
+    if any(rule.event_kind != "any" for rule in rules):
         fields["kind"] = "typeId"
-    if rule.completed_only:
+    if any(rule.completed_only for rule in rules):
         fields["completed"] = "completed"
-    if rule.direction != "any":
+    if any(rule.direction != "any" for rule in rules):
         fields["direction"] = "direction"
     bindings = "\n".join(f"OPTIONAL {{ ?event b24:{field} ?{key}_raw }}"
                          for key, field in fields.items() if key != "owner_type")
     aggregates = "\n".join(f"(SAMPLE(?{key}_raw) AS ?{key}) (COUNT(DISTINCT ?{key}_raw) AS ?{key}_count)"
                            for key in fields)
     query = f"""{PREFIXES}
-      SELECT ?lead ?event (MAX(IF(BOUND(?binding_found), 1, 0)) AS ?bound) {aggregates}
+      SELECT ?lead ?event ?link_mode (MAX(IF(BOUND(?binding_found), 1, 0)) AS ?bound) {aggregates}
       {EXPLICIT_DATASET} WHERE {{
         GRAPH ?activity_graph {{
-          {links[rule.link_mode]}
+          {link_patterns}
           {bindings}
         }}
         {_scope('?activity_graph', prefix, 'activity')}
@@ -135,8 +139,13 @@ def _activity_rows(store, lead_class: EntityClassification | None, rule: LeadRes
           GRAPH ?lead_graph {{ ?lead b24:createdAt ?lead_created . {conditions} }}
           {_scope('?lead_graph', prefix, 'lead')}
         }}
-      }} GROUP BY ?lead ?event LIMIT {MAX_FACT_ROWS + 1}"""
-    return _read_rows(store, query)
+      }} GROUP BY ?lead ?event ?link_mode LIMIT {MAX_FACT_ROWS * len(by_mode) + 1}"""
+    for row in store.select(query, explicit_only=True):
+        matching = by_mode[value_text(row, "link_mode")]
+        if len(matching) >= MAX_FACT_ROWS:
+            raise ValueError("Область расчёта SLA превышает лимит наблюдений")
+        matching.append(row)
+    return by_mode
 
 
 def _single(row, field):
@@ -193,7 +202,7 @@ def response_status(observation: LeadObservation, cutoff: datetime, coverage: Ac
 
 
 def _response_point(observations, point_at: datetime, coverage: ActivityCoverage | None):
-    start = point_at - timedelta(days=30)
+    start = point_at - timedelta(days=RESPONSE_COHORT_DAYS)
     durations = []
     met, unknown, eligible = 0, 0, 0
     for observation in observations:
@@ -250,24 +259,62 @@ def _queue_details(store, selected: list[LeadObservation]) -> list[dict]:
             for observation in selected for row in [details.get(observation.uri, {})]]
 
 
-def read_lead_response(store, lead_class: EntityClassification | None, rule: LeadResponseRule,
-                       context: ResponseContext) -> dict:
+def _validate_store(store):
     if store.backend != "graphdb" or not store.graph_prefix.endswith(":") or store.graph_prefix == ":":
         raise ValueError("Расчёт SLA требует GraphDB и префикс графов сущностей")
+
+
+def _evaluate_responses(observations, rows, rule, as_of):
+    if not observations:
+        return
+    index = (WorkDeadlineIndex(rule.calendar, min(item.created for item in observations.values()), as_of)
+             if rule.calendar is not None else None)
+    duration = rule.duration
+    for item in observations.values():
+        item.deadline = index.deadline(item.created, duration) if index is not None else item.created + duration
+    _collect_events(observations, rows, rule, as_of)
+
+
+def _response_trend(observations, as_of, coverage):
+    points = []
+    for day in range(RESPONSE_TREND_DAYS - 1, -1, -1):
+        cutoff = as_of - timedelta(days=day)
+        points.append({"date": cutoff.date().isoformat(), **_response_point(observations, cutoff, coverage)})
+    return points
+
+
+def _trend_cohort(observations, as_of):
+    start = as_of - timedelta(days=RESPONSE_TREND_DAYS - 1 + RESPONSE_COHORT_DAYS)
+    return {uri: item for uri, item in observations.items() if item.created >= start}
+
+
+def compare_lead_sla(store, lead_class: EntityClassification | None,
+                     first: LeadResponseRule, second: LeadResponseRule,
+                     as_of: datetime, coverage: ActivityCoverage | None) -> tuple[list[dict], list[dict]]:
+    _validate_store(store)
+    observations, _ = _lead_observations(store, lead_class, as_of)
+    cohort = _trend_cohort(observations, as_of)
+    rows = _activity_rows(store, lead_class, first, second) if cohort else {}
+
+    def trend(rule):
+        evaluated = {uri: replace(item) for uri, item in cohort.items()}
+        _evaluate_responses(evaluated, rows.get(rule.link_mode, ()), rule, as_of)
+        return _response_trend(evaluated.values(), as_of, coverage)
+
+    baseline = trend(first)
+    return baseline, baseline if first == second else trend(second)
+
+
+def read_lead_response(store, lead_class: EntityClassification | None, rule: LeadResponseRule,
+                       context: ResponseContext) -> dict:
+    _validate_store(store)
     now = context.as_of
     observations, invalid_starts = _lead_observations(store, lead_class, now)
     if observations:
-        index = (WorkDeadlineIndex(rule.calendar, min(item.created for item in observations.values()), now)
-                 if rule.calendar is not None else None)
-        for item in observations.values():
-            item.deadline = index.deadline(item.created, rule.duration) if index else item.created + rule.duration
-        _collect_events(observations, _activity_rows(store, lead_class, rule), rule, now)
-    recent = [item for item in observations.values() if item.created >= now - timedelta(days=119)]
-    response_trend = []
-    for day in range(89, -1, -1):
-        cutoff = now - timedelta(days=day)
-        response_trend.append({"date": cutoff.date().isoformat(),
-                               **_response_point(recent, cutoff, context.activities)})
+        rows = _activity_rows(store, lead_class, rule)[rule.link_mode]
+        _evaluate_responses(observations, rows, rule, now)
+    recent = _trend_cohort(observations, now).values()
+    response_trend = _response_trend(recent, now, context.activities)
     summary = {key: value for key, value in response_trend[-1].items() if key != "date"}
     summary.update({f"created_{days}d": sum(item.created >= now - timedelta(days=days) for item in recent)
                     for days in (1, 7, 30)})

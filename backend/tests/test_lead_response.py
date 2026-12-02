@@ -1,11 +1,13 @@
 import unittest
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 from rdflib import Graph, URIRef
 
 from services.analytics.activity_coverage import ActivityCoverage
 from services.analytics.deal_classification import B24, compile_lead_classification
-from services.analytics.lead_response import LeadObservation, ResponseContext, read_lead_response, response_status
+from services.analytics.lead_response import (LeadObservation, ResponseContext, compare_lead_sla,
+                                              read_lead_response, response_status)
 from services.analytics.lead_response_rule import LeadResponseRule
 from services.analytics.sla_calendar import WorkCalendar, WorkDeadlineIndex
 from tests.test_classified_leads import CLASSES, LEAD, NOW, LeadStore
@@ -158,6 +160,49 @@ class LeadResponseChecks(unittest.TestCase):
         self.assertEqual(find_deadline(spring, 1, gap), "2026-03-29T02:00:00+00:00")
         repeated = [{"weekday": 7, "start": "02:00", "end": "02:30"}]
         self.assertEqual(find_deadline(autumn, 0.5, repeated), "2026-10-25T00:30:00+00:00")
+
+    def test_comparison_uses_one_cohort_and_shared_read_for_different_event_links(self):
+        created = datetime.fromisoformat("2026-11-27T13:15:00+00:00")
+        deadline = datetime.fromisoformat("2026-12-01T07:15:00+00:00")
+        as_of = deadline + timedelta(hours=1)
+        store = LeadStore()
+        for name, source, first, link in (
+            ("owner", "WEB", created + timedelta(minutes=45), B24.owner),
+            ("binding", "WEB", deadline, B24.bindingLead),
+            ("future", "WEB", as_of + timedelta(seconds=1), B24.bindingLead),
+            ("other", "PHONE", deadline, B24.bindingLead),
+        ):
+            lead = URIRef(f"urn:test:lead:{name}")
+            store.add("lead", lead, {B24.createdAt: created, B24.sourceCode: source})
+            store.add("activity", URIRef(f"urn:test:activity:{name}"),
+                      {link: lead, B24.ownerTypeId: "1", B24.createdAt: first})
+        cls = compile_lead_classification(Graph().parse(data=CLASSES, format="turtle"), LEAD)
+        elapsed = LeadResponseRule(120, "any", "owner", False, "any")
+        calendar = WorkCalendar.from_dict({
+            "timezone": "Europe/Moscow",
+            "intervals": [{"weekday": day, "start": "09:00", "end": "17:00"} for day in range(1, 6)],
+            "holidays": ["2026-11-30"],
+        })
+        working = LeadResponseRule(120, "any", "either", False, "any", calendar)
+        coverage = ActivityCoverage(created, as_of + timedelta(days=1), "verified")
+
+        with patch.object(store, "select", wraps=store.select) as select:
+            baseline, candidate = compare_lead_sla(store, cls, elapsed, working, as_of, coverage)
+        self.assertEqual(select.call_count, 2)
+        self.assertEqual([point["date"] for point in baseline], [point["date"] for point in candidate])
+        self.assertEqual(len(baseline), 90)
+        self.assertEqual(baseline[-1]["sla_ratio"], 1 / 3)
+        self.assertEqual(candidate[-1]["sla_ratio"], 2 / 3)
+        self.assertEqual(baseline[-2]["sla_eligible_count"], 3)
+        self.assertEqual(candidate[-2]["sla_eligible_count"], 0)
+        for rule, points in ((elapsed, baseline), (working, candidate)):
+            self.assertEqual(read_lead_response(store, cls, rule, ResponseContext(as_of, coverage))["response_trend"], points)
+        short_coverage = ActivityCoverage(created, deadline - timedelta(seconds=1), "partial")
+        baseline, candidate = compare_lead_sla(store, cls, elapsed, working, as_of, short_coverage)
+        self.assertEqual(baseline[-1]["sla_ratio"], 1 / 3)
+        self.assertEqual(candidate[-1]["sla_met_count"], 2)
+        self.assertEqual(candidate[-1]["sla_unknown_count"], 1)
+        self.assertIsNone(candidate[-1]["sla_ratio"])
 
     def test_invalid_calendar_definitions_are_rejected(self):
         slot = {"weekday": 1, "start": "09:00", "end": "18:00"}
