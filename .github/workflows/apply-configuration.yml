@@ -1,0 +1,55 @@
+name: Apply configuration
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to check or update
+        type: choice
+        options: [dev, production]
+        default: dev
+      operation:
+        description: Check only, or apply server settings with automatic rollback
+        type: choice
+        options: [check, apply]
+        default: check
+
+permissions:
+  contents: read
+
+jobs:
+  configure:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (inputs.environment == 'dev' || inputs.environment == 'production') &&
+      (inputs.operation == 'check' || inputs.operation == 'apply')
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 15
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - name: Check or apply existing VPS settings
+        env:
+          DEPLOY_KEY: ${{ secrets[inputs.environment == 'dev' && 'DEV_SSH_KEY' || 'PROD_SSH_KEY'] }}
+          KNOWN_HOSTS: ${{ secrets[inputs.environment == 'dev' && 'DEV_SSH_KNOWN_HOSTS' || 'PROD_SSH_KNOWN_HOSTS'] }}
+          SSH_HOST: ${{ vars[inputs.environment == 'dev' && 'DEV_SSH_HOST' || 'PROD_SSH_HOST'] }}
+          SSH_USER: ${{ inputs.environment == 'dev' && 'semantic-bi-deploy' || 'semantic-bi-prod-deploy' }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          set -euo pipefail
+          case "$OPERATION" in
+            check) command=config-check ;;
+            apply) command=config-apply ;;
+            *) exit 1 ;;
+          esac
+          test -n "$DEPLOY_KEY" && test -n "$KNOWN_HOSTS" && test -n "$SSH_HOST"
+          install -d -m 700 "$HOME/.ssh"
+          trap 'rm -f "$HOME/.ssh/configuration_key"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/configuration_key"
+          chmod 600 "$HOME/.ssh/configuration_key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          ssh -n -i "$HOME/.ssh/configuration_key" -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+            "$SSH_USER@$SSH_HOST" "$command"
