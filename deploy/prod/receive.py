@@ -5,4 +5,4 @@ from runpy import run_path
 
 if __name__ == '__main__':
     receiver = run_path('/usr/local/sbin/semantic-bi-receive-dev')
-    receiver['main'](receiver['prod_profile']())
+    receiver['cli'](receiver['prod_profile']())

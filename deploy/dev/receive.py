@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Receive release images through forced SSH commands using trusted Compose files."""
 from dataclasses import dataclass
+from importlib.util import spec_from_file_location, module_from_spec
 import fcntl
 import base64
 import json
@@ -24,6 +25,16 @@ TARGETS = ('gateway', 'auth', 'analytics', 'ontology', 'agent', 'mcp')
 GRAPHDB = 'semantic-bi-graphdb-graphdb-1'
 NETWORK = 'semantic_bi_dev_rdf'
 MAX_ARCHIVE_BYTES = 2 * 1024**3
+
+# Source checkout and installed root-owned module have deterministic locations.
+_module_path = Path(__file__).with_name('configuration.py')
+if not _module_path.is_file():
+    _module_path = Path('/usr/local/lib/semantic-bi/configuration.py')
+_spec = spec_from_file_location('semantic_bi_configuration', _module_path)
+_configuration = module_from_spec(_spec)
+_spec.loader.exec_module(_configuration)
+Controller = _configuration.Controller
+ConfigurationError = _configuration.ConfigurationError
 
 
 @dataclass(frozen=True)
@@ -55,6 +66,7 @@ def prod_profile():
 
 
 def run(*args, check=True, **kwargs):
+    kwargs.setdefault('capture_output', True)
     return subprocess.run(args, check=check, **kwargs)
 
 
@@ -187,6 +199,34 @@ def deploy(sha, archive, profile=None):
     check_database_access(profile=profile)
     compose(sha, 'config', '--quiet', profile=profile)
     load_images(archive, sha, profile)
+    configuration = Controller(profile, run, check_database_access, wait_ready)
+    current = profile.state / 'current'
+    previous = current.read_text().strip() if current.exists() else None
+    if previous and not re.fullmatch(r'[0-9a-f]{40}', previous):
+        raise ValueError('Invalid current release marker')
+    activated = False
+    try:
+        with configuration.release(sha) as frozen:
+            activated = True
+            activate(sha, frozen)
+    except Exception:
+        # Subsequent deployments restore both images and env through the controller.
+        if activated and not configuration.rollback_attempted:
+            if previous:
+                compose(previous, 'up', '-d', '--no-build', '--pull', 'never',
+                        '--remove-orphans', '--wait', '--wait-timeout', '90', profile=profile)
+                wait_ready(profile=profile)
+            elif profile.legacy_compose:
+                restore_legacy(profile)
+                current.unlink(missing_ok=True)
+            else:
+                compose(sha, 'stop', profile=profile)
+                current.unlink(missing_ok=True)
+        raise
+    print(f'Deployed {profile.name} release {sha}', flush=True)
+
+
+def activate(sha, profile):
     inspection = run('docker', 'inspect', GRAPHDB, capture_output=True, text=True)
     networks = json.loads(inspection.stdout)[0]['NetworkSettings']['Networks']
     if profile.network not in networks:
@@ -214,46 +254,37 @@ for path in source.glob('*.ttl'):
         '--mount', mount, *groups,
         f'{profile.image_prefix}/ontology:{sha}', 'python', '-c', seed)
 
+    compose(sha, 'up', '-d', '--no-build', '--pull', 'never', '--remove-orphans', '--wait', '--wait-timeout', '90', profile=profile)
+    compose(sha, 'exec', '-T', 'analytics-service', 'python', '-c',
+            'from common.rdf_transport import create_rdf_transport; '
+            'rows = create_rdf_transport().select("SELECT (1 AS ?health) WHERE {}"); '
+            'assert rows and rows[0]["health"]["value"] == "1"', profile=profile)
+    wait_ready(profile=profile)
     current = profile.state / 'current'
-    previous = current.read_text().strip() if current.exists() else None
-    if previous and not re.fullmatch(r'[0-9a-f]{40}', previous):
-        raise ValueError('Invalid current release marker')
-    try:
-        compose(sha, 'up', '-d', '--no-build', '--remove-orphans', '--wait', '--wait-timeout', '90', profile=profile)
-        compose(sha, 'exec', '-T', 'analytics-service', 'python', '-c',
-                'from common.rdf_transport import create_rdf_transport; '
-                'rows = create_rdf_transport().select("SELECT (1 AS ?health) WHERE {}"); '
-                'assert rows and rows[0]["health"]["value"] == "1"', profile=profile)
-        wait_ready(profile=profile)
-        marker = profile.state / 'current.next'
-        with marker.open('w') as output:
-            output.write(sha + '\n')
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(marker, current)
-    except Exception:
-        if previous:
-            compose(previous, 'up', '-d', '--no-build', '--remove-orphans', '--wait', '--wait-timeout', '90', profile=profile)
-            wait_ready(profile=profile)
-            print(f'Restored {profile.name} release {previous}', flush=True)
-        elif profile.legacy_compose:
-            restore_legacy(profile)
-        else:
-            compose(sha, 'stop', profile=profile)
-        raise
-    print(f'Deployed {profile.name} release {sha}', flush=True)
+    marker = profile.state / 'current.next'
+    with marker.open('w') as output:
+        output.write(sha + '\n')
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(marker, current)
 
 
 def main(profile=None):
     profile = profile or dev_profile()
     command = sys.argv[1] if len(sys.argv) == 2 else ''
     match = re.fullmatch(r'(deploy|verify) ([0-9a-f]{40})', command)
-    if not match:
-        raise ValueError('Only deploy or verify followed by a full commit SHA is allowed')
-    mode, sha = match.groups()
+    configuration_command = command in {'config-check', 'config-apply'}
+    if not match and not configuration_command:
+        raise ValueError('Only fixed configuration commands or deploy/verify with a full SHA are allowed')
     profile.state.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (profile.state / 'deploy.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if configuration_command:
+            result = Controller(profile, run, check_database_access, wait_ready).configure(
+                apply=command == 'config-apply')
+            print(json.dumps(result, sort_keys=True), flush=True)
+            return
+        mode, sha = match.groups()
         with tempfile.TemporaryDirectory(prefix='release-', dir=profile.state) as directory:
             archive = Path(directory) / 'images.tar.gz'
             total = 0
@@ -270,5 +301,16 @@ def main(profile=None):
                 deploy(sha, archive, profile=profile)
 
 
+def cli(profile=None):
+    try:
+        main(profile)
+    except ConfigurationError as error:
+        print(str(error), file=sys.stderr)
+        raise SystemExit(1) from None
+    except Exception:
+        print('Operation failed; diagnostics suppressed to protect server secrets', file=sys.stderr)
+        raise SystemExit(1) from None
+
+
 if __name__ == '__main__':
-    main()
+    cli()

@@ -8,6 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import ANY, patch
 from dataclasses import replace
+from contextlib import nullcontext
 from urllib.error import HTTPError
 
 spec = importlib.util.spec_from_file_location('receiver', Path(__file__).parents[1] / 'receive.py')
@@ -107,12 +108,15 @@ class ReceiverChecks(unittest.TestCase):
     def deployment(self, directory):
         inspection = SimpleNamespace(returncode=0, stdout=json.dumps([{'NetworkSettings': {'Networks': {receiver.NETWORK: {}}}}]))
         patches = [patch.object(receiver, 'STATE', Path(directory)),
+                   patch.object(receiver, 'Controller'),
                    patch.object(receiver, 'validate_images'),
                    patch.object(receiver, 'check_database_access'),
                    patch.object(receiver, 'run', return_value=inspection)]
         for item in patches:
             item.start()
             self.addCleanup(item.stop)
+        receiver.Controller.side_effect = lambda profile, *args: SimpleNamespace(
+            release=lambda sha: nullcontext(profile), rollback_attempted=False)
 
     def test_failed_readiness_restores_previous_release_and_marker(self):
         with tempfile.TemporaryDirectory() as directory:
