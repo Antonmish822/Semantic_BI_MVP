@@ -102,7 +102,8 @@ class Controller:
     def _call(self, *args, env=None):
         try:
             result = self.run(*args, check=False, capture_output=True, text=True,
-                              timeout=180, **({'env': env} if env is not None else {}))
+                              timeout=180, env=env if env is not None else {
+                                  'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'})
         except Exception:
             raise ConfigurationError('Configuration command could not complete') from None
         if result.returncode != 0:
@@ -240,7 +241,7 @@ class Controller:
     def _up(self, path, names):
         if names:
             self._call('docker', 'compose', '--project-name', self.profile.project,
-                       '-f', str(path), 'up', '-d', '--no-build', '--pull', 'never', '--no-deps',
+                       '--env-file', '/dev/null', '-f', str(path), 'up', '-d', '--no-build', '--pull', 'never', '--no-deps',
                        '--wait', '--wait-timeout', '90', *sorted(names),
                        env={'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'})
 
@@ -248,7 +249,8 @@ class Controller:
         try:
             self.database_check(profile=replace(self.profile, env_file=env_file))
             path = self._compiled(directory, data)
-            self._call('docker', 'compose', '--project-name', self.profile.project, '-f', str(path),
+            self._call('docker', 'compose', '--project-name', self.profile.project,
+                       '--env-file', '/dev/null', '-f', str(path),
                        'exec', '-T', 'analytics-service', 'python', '-c',
                        'from common.rdf_transport import create_rdf_transport; '
                        'rows=create_rdf_transport().select("SELECT (1 AS ?health) WHERE {}"); '
