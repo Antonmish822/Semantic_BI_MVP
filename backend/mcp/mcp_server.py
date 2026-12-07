@@ -11,7 +11,7 @@ from typing import Any
 from .mcp_queries import QueryDefinitionError, has_named_query, list_named_queries, render_named_query
 from .mcp_schema import load_published_schema, load_schema_summary
 from .safe_sparql import (
-    SYNTHETIC_MODE, SafeQueryError, configured_max_rows, execute as execute_safe_sparql,
+    PRIVATE_MODE, execute_private_select, SYNTHETIC_MODE, SafeQueryError, configured_max_rows, execute as execute_safe_sparql,
     execute_synthetic, policy_from_env, select_mode,
 )
 from ontology import list_published_ontologies, describe_ontology, class_statistics
@@ -148,6 +148,8 @@ def _handle_tool_call(name: str, arguments: dict[str, Any], request_id: str = ""
         if set(arguments) != {"query"} or not isinstance(arguments.get("query"), str):
             raise JsonRpcError("Недопустимые аргументы", -32602)
         try:
+            if mode == PRIVATE_MODE:
+                return _format_content(execute_private_select(arguments["query"], request_id=request_id))
             if mode == SYNTHETIC_MODE:
                 return _format_content(execute_synthetic(arguments["query"], request_id=request_id))
             return _format_content(execute_safe_sparql(arguments["query"], policy_from_env(), request_id=request_id))

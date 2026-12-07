@@ -29,7 +29,8 @@ function loadSheetJs(): Promise<SheetJs> {
 function toCsv(table: HTMLTableElement) {
   return Array.from(table.rows, (row) => Array.from(row.cells, (cell) => {
     const value = (cell.dataset.exportValue ?? cell.textContent ?? '').trim().replace(/\r\n?/g, '\n');
-    return /["\n,;]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+    const safeValue = /^[=+@\-]/.test(value) && !/^-?\d+(?:\.\d+)?$/.test(value) ? "'" + value : value;
+    return /["\n,;]/.test(safeValue) ? `"${safeValue.replace(/"/g, '""')}"` : safeValue;
   }).join(',')).join('\n');
 }
 

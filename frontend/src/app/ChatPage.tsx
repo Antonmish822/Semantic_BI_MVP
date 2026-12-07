@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
 import { apiJson, ApiError } from './api';
+import { TableDownloads } from './TableDownloads';
 import { ChatMarkdown } from './ChatMarkdown';
 import { DashboardHeader } from './DashboardChrome';
 import {
@@ -8,14 +9,15 @@ import {
 } from './browserStorage';
 import { copyText } from './clipboard';
 
-type DisplayMessage = ChatMessage & { duration?: number; answered?: boolean };
+type ResultTable = { columns: string[]; rows: string[][] };
+type DisplayMessage = ChatMessage & { duration?: number; answered?: boolean; table?: ResultTable };
 type Chat = Omit<ChatSession, 'transcript'> & {
   transcript: DisplayMessage[];
   progress: string;
   error: string;
   status: 'pending' | 'online' | 'offline';
 };
-type AgentReply = { reply?: string; history?: unknown[]; session_id?: string; saved_query?: string; request_id?: string };
+type AgentReply = { result_table?: ResultTable; reply?: string; history?: unknown[]; session_id?: string; saved_query?: string; request_id?: string };
 type Action =
   | { type: 'send'; text: string }
   | { type: 'progress'; message: string }
@@ -50,7 +52,7 @@ function reducer(chat: Chat, action: Action): Chat {
       if (question?.role === 'user') {
         transcript[transcript.length - 1] = { ...question, answered: true, saved_query: result.saved_query };
       }
-      transcript.push({ role: 'assistant', content: result.reply || 'Нет ответа от агента.', duration });
+      transcript.push({ role: 'assistant', content: result.reply || 'Нет ответа от агента.', table: result.result_table, duration });
       return { ...chat, transcript, progress: '', status: 'online',
         sessionId: result.session_id || chat.sessionId,
         history: Array.isArray(result.history) ? normalizeMessages(result.history) : chat.history,
@@ -250,6 +252,12 @@ export function ChatPage() {
           </div>
           <div className="chat-body">{item.role === 'user' ? item.content :
             <ChatMarkdown text={item.content} onError={(message) => dispatch({ type: 'error', message })}/>}</div>
+          {!!item.table?.rows.length && <TableDownloads prefix="agent-result" onError={(message) => dispatch({ type: 'error', message })}>
+            <thead><tr>{item.table.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
+            <tbody>{item.table.rows.map((row, i) => <tr key={i}>
+              {row.map((cell, j) => <td data-t="s" key={j}>{cell}</td>)}
+            </tr>)}</tbody>
+          </TableDownloads>}
           {item.answered && <div className="chat-message-actions">
             <button className="save-prompt-button" type="button" disabled={full}
               title={full ? 'Удалите сохранённый промпт, чтобы освободить место' : 'Сохранить эту формулировку'}

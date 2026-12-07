@@ -35,6 +35,7 @@ MAX_AGENT_BYTES = 64 * 1024
 MAX_CONCURRENCY = 2
 _slots = threading.BoundedSemaphore(MAX_CONCURRENCY)
 SYNTHETIC_MODE = "synthetic_repository"
+PRIVATE_MODE = "server_result"
 
 
 class SafeQueryError(Exception):
@@ -61,7 +62,24 @@ def _anonymous_synthetic_enabled() -> bool:
     )
 
 
+def private_chat_required() -> bool:
+    # Production may never fall back to the conversation loop carrying tool results.
+    return (os.environ.get("GRAPHDB_REPOSITORY") == "bitrix24"
+            or os.environ.get("MCP_PRIVATE_SELECT") == "1")
+
+
 def select_mode() -> str | None:
+    if private_chat_required() and os.environ.get("MCP_PRIVATE_SELECT") == "1":
+        if (os.environ.get("MCP_ENABLE_SAFE_SPARQL") == "1"
+                and os.environ.get("GRAPHDB_REPOSITORY") == os.environ.get("MCP_SAFE_SPARQL_REPOSITORY") == "bitrix24"
+                and os.environ.get("MCP_SAFE_SPARQL_URL") == "http://graphdb:7200"
+                and os.environ.get("MCP_SAFE_SPARQL_USERNAME") == "semantic_bi_agent_reader"
+                and os.environ.get("MCP_SAFE_SPARQL_PASSWORD")
+                and os.environ.get("MCP_AUTH_TOKEN")
+                and not synthetic_repository_enabled()
+                and os.environ.get("MCP_SAFE_SPARQL_SYNTHETIC_ANONYMOUS", "0") == "0"):
+            return PRIVATE_MODE
+        return None
     if synthetic_repository_enabled():
         if (os.environ.get("MCP_ENABLE_SAFE_SPARQL") == "1"
                 and all(os.environ.get(key, "").strip() for key in (
@@ -147,11 +165,11 @@ def build_synthetic_select(query: str, *, named_template: bool = False) -> tuple
         raise SafeQueryError("invalid_query") from exc
 
 
-def validate_synthetic_result(payload: dict[str, Any]) -> dict[str, Any]:
+def validate_row_result(payload: dict[str, Any], *, expected_mode: str) -> dict[str, Any]:
     if set(payload) != {"status", "mode", "bindings", "truncated", "effective_limit"}:
         raise SafeQueryError("upstream_unavailable")
     rows, limit = payload["bindings"], payload["effective_limit"]
-    if (payload["status"] != "ok" or payload["mode"] != SYNTHETIC_MODE
+    if (payload["status"] != "ok" or payload["mode"] != expected_mode
             or type(limit) is not int or not 0 <= limit <= DEFAULT_LIMIT
             or type(payload["truncated"]) is not bool
             or not isinstance(rows, list) or len(rows) > limit):
@@ -177,7 +195,21 @@ def validate_synthetic_result(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def validate_synthetic_result(payload: dict[str, Any]) -> dict[str, Any]:
+    return validate_row_result(payload, expected_mode=SYNTHETIC_MODE)
+
+
 def execute_synthetic(query: str, *, request_id: str, named_template: bool = False) -> dict[str, Any]:
+    return _execute_rows(query, SYNTHETIC_MODE, request_id, named_template)
+
+
+def execute_private_select(query: str, *, request_id: str) -> dict[str, Any]:
+    if select_mode() != PRIVATE_MODE:
+        raise SafeQueryError("disabled")
+    return _execute_rows(query, PRIVATE_MODE, request_id, False)
+
+
+def _execute_rows(query: str, mode: str, request_id: str, named_template: bool) -> dict[str, Any]:
     from common.runtime import profile_event
 
     started = time.monotonic()
@@ -187,14 +219,14 @@ def execute_synthetic(query: str, *, request_id: str, named_template: bool = Fal
     try:
         generated, limit = build_synthetic_select(query, named_template=named_template)
         rows, size = _transport(
-            generated, deadline=started + 8.0, anonymous=_anonymous_synthetic_enabled(),
+            generated, deadline=started + 8.0, anonymous=mode == SYNTHETIC_MODE and _anonymous_synthetic_enabled(),
         )
         if len(rows) > limit + 1 or generated == query and len(rows) > limit:
             raise SafeQueryError("upstream_unavailable")
-        result = validate_synthetic_result({
-            "status": "ok", "mode": SYNTHETIC_MODE, "bindings": rows[:limit],
+        result = validate_row_result({
+            "status": "ok", "mode": mode, "bindings": rows[:limit],
             "truncated": len(rows) > limit, "effective_limit": limit,
-        })
+        }, expected_mode=mode)
         outcome, count = "ok", len(result["bindings"])
         return result
     except SafeQueryError as exc:
@@ -202,7 +234,7 @@ def execute_synthetic(query: str, *, request_id: str, named_template: bool = Fal
         raise
     finally:
         _slots.release()
-        profile_event("safe_sparql", started, request_id=request_id, policy_version=SYNTHETIC_MODE,
+        profile_event("safe_sparql", started, request_id=request_id, policy_version=mode,
                       outcome=outcome, rows=count, upstream_bytes=size)
 
 
