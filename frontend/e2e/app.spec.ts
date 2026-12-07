@@ -131,3 +131,26 @@ test('catalog saving still requires a nonempty template, title and admin token',
   await expect(page.locator('#query-publish-status')).toContainText('Введите ONTOLOGY_ADMIN_TOKEN');
   expect(saves).toBe(0);
 });
+
+test('private SELECT renders text cells and excludes their values from follow-up requests', async ({ page }) => {
+  const marker = 'CRM_CANARY [link](https://example.invalid)';
+  await page.route('**/api/agent/progress?*', route => route.fulfill({ json: { stage: 'done' } }));
+  await page.route('**/api/agent/profile', route => route.fulfill({ json: {} }));
+  let requests = 0;
+  await page.route('**/api/agent', async route => {
+    requests++;
+    expect(route.request().postData()).not.toContain('CRM_CANARY');
+    await route.fulfill({ json: { reply: 'Строк в результате: 1.', history: [],
+      result_table: { columns: ['Сделка'], rows: [[marker]] } } });
+  });
+  await page.goto('/agent');
+  for (const [i, question] of ['Покажи одну сделку', 'А сколько сделок?'].entries()) {
+    await page.locator('#chat-input').fill(question);
+    await page.locator('#chat-send').click();
+    await expect(page.getByRole('cell', { name: marker })).toHaveCount(i + 1);
+  }
+  expect(requests).toBe(2);
+  await expect(page.locator('.chat-assistant table a')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Скачать CSV' })).toHaveCount(2);
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain('CRM_CANARY');
+});

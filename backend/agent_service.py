@@ -25,7 +25,8 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from common.paths import PROJECT_DIR
-from mcp.safe_sparql import SYNTHETIC_MODE, synthetic_repository_enabled, validate_synthetic_result
+from mcp.private_chat import answer as private_answer
+from mcp.safe_sparql import PRIVATE_MODE, private_chat_required, SYNTHETIC_MODE, synthetic_repository_enabled, validate_synthetic_result
 from query_library import QueryLibraryError, delete_published_query, list_published_queries, publish_query
 
 
@@ -1244,6 +1245,35 @@ def _run_agent(raw: bytes, request_id: str, authenticated_user: str = "anonymous
             http_status = 400
             response_payload = {"error": "Поле message обязательно"}
             return _json_response(response_payload, http_status, request_id)
+        if private_chat_required():
+            if not os.environ.get("GATEWAY_AGENT_SECRET", "").strip() or not authenticated_user or authenticated_user == "anonymous":
+                return _json_response({"error": "Требуется вход"}, 401, request_id)
+            mcp_calls += 1
+            tools = _mcp_tools_list(request_id)
+            if ("sparql_select" not in _allowed_agent_tools() or not any(
+                tool.get("name") == "sparql_select" and (tool.get("_meta") or {}).get("scope_mode") == PRIVATE_MODE
+                for tool in tools
+            )):
+                return _json_response({"error": "Доступ к SELECT для этого окружения ещё не настроен"}, 503, request_id)
+            if os.environ.get("POLZA_BASE_URL", "https://polza.ai/api/v1").rstrip("/") != "https://polza.ai/api/v1":
+                raise ValueError("Не настроен доверенный HTTPS-адрес Polza")
+            set_agent_progress(request_id, "model", "Составляю SELECT")
+            model_calls += 1
+
+            def execute_local(query):
+                nonlocal mcp_calls
+                mcp_calls += 1
+                set_agent_progress(request_id, "query", "Выполняю SELECT на сервере")
+                return _mcp_tool_call("sparql_select", {"query": query}, request_id)
+
+            response_payload = private_answer(
+                message, lambda messages: _polza_chat(messages, request_id=request_id), execute_local)
+            response_payload["request_id"] = request_id
+            http_status, outcome = 200, "ok"
+            set_agent_progress(request_id, "done", "Ответ готов")
+            response = _json_response(response_payload, http_status, request_id)
+            response.headers["Cache-Control"] = "no-store"
+            return response
         history = _sanitize_history(payload.get("history"))
         session_id = payload.get("session_id")
         if not isinstance(session_id, str) or not session_id:
@@ -1277,6 +1307,10 @@ def _run_agent(raw: bytes, request_id: str, authenticated_user: str = "anonymous
         set_agent_progress(request_id, "tools", "Получаю список инструментов")
         mcp_calls += 1
         tools = [tool for tool in _mcp_tools_list(request_id) if tool.get("name") in allowed_tools]
+        # Refuse a mixed rollout before any provider call. The regular dialogue
+        # can contain history even if the current question returns no rows.
+        if any((tool.get("_meta") or {}).get("scope_mode") == PRIVATE_MODE for tool in tools):
+            return _json_response({"error": "Профили агента и MCP не совпадают"}, 503, request_id)
         synthetic = synthetic_repository_enabled() and any(
             tool.get("name") in {"sparql_select", "run_named_query"}
             and isinstance(tool.get("_meta"), dict)
