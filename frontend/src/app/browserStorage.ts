@@ -4,7 +4,7 @@ export const toolsTokenKey = 'crm-pulse-tools-admin-token';
 export const maxSavedPrompts = 10;
 export type PublishedDraft = { id: string; title: string; query: string };
 export type SavedPrompt = { prompt: string; sparql: string };
-export type ChatMessage = { role: 'user' | 'assistant'; content: string; saved_query?: string };
+export type ChatMessage = { role: 'user' | 'assistant'; content: string; saved_query?: string; result_ref?: string };
 export type ChatSession = { sessionId: string | null; history: ChatMessage[]; transcript: ChatMessage[] };
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -30,12 +30,15 @@ export function readPublishedDraft(storage: Storage): PublishedDraft | null {
   return null;
 }
 
-export function normalizeMessages(value: unknown[], includeQuery = false): ChatMessage[] {
+export function normalizeMessages(value: unknown[], includeTranscriptFields = false): ChatMessage[] {
   return value.flatMap((item): ChatMessage[] => {
     const entry = object(item);
     if (!entry || (entry.role !== 'user' && entry.role !== 'assistant') || typeof entry.content !== 'string') return [];
     const message: ChatMessage = { role: entry.role, content: entry.content };
-    if (includeQuery && typeof entry.saved_query === 'string') message.saved_query = entry.saved_query;
+    if (includeTranscriptFields && typeof entry.saved_query === 'string') message.saved_query = entry.saved_query;
+    if (includeTranscriptFields && entry.role === 'assistant' && typeof entry.result_ref === 'string') {
+      message.result_ref = entry.result_ref;
+    }
     return [message];
   });
 }

@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
 import { apiJson, ApiError } from './api';
-import { TableDownloads } from './TableDownloads';
+import { ChatResultTable, type ResultTable } from './ChatResultTable';
 import { ChatMarkdown } from './ChatMarkdown';
 import { DashboardHeader } from './DashboardChrome';
 import {
@@ -9,7 +9,6 @@ import {
 } from './browserStorage';
 import { copyText } from './clipboard';
 
-type ResultTable = { columns: string[]; rows: string[][] };
 type DisplayMessage = ChatMessage & { duration?: number; answered?: boolean; table?: ResultTable };
 type Chat = Omit<ChatSession, 'transcript'> & {
   transcript: DisplayMessage[];
@@ -17,7 +16,7 @@ type Chat = Omit<ChatSession, 'transcript'> & {
   error: string;
   status: 'pending' | 'online' | 'offline';
 };
-type AgentReply = { result_table?: ResultTable; reply?: string; history?: unknown[]; session_id?: string; saved_query?: string; request_id?: string };
+type AgentReply = { result_ref?: string; result_table?: ResultTable; reply?: string; history?: unknown[]; session_id?: string; saved_query?: string; request_id?: string };
 type Action =
   | { type: 'send'; text: string }
   | { type: 'progress'; message: string }
@@ -52,7 +51,7 @@ function reducer(chat: Chat, action: Action): Chat {
       if (question?.role === 'user') {
         transcript[transcript.length - 1] = { ...question, answered: true, saved_query: result.saved_query };
       }
-      transcript.push({ role: 'assistant', content: result.reply || 'Нет ответа от агента.', table: result.result_table, duration });
+      transcript.push({ role: 'assistant', content: result.reply || 'Нет ответа от агента.', table: result.result_table, result_ref: result.result_ref, duration });
       return { ...chat, transcript, progress: '', status: 'online',
         sessionId: result.session_id || chat.sessionId,
         history: Array.isArray(result.history) ? normalizeMessages(result.history) : chat.history,
@@ -94,7 +93,7 @@ export function ChatPage() {
     if (!chat.transcript.length && !chat.history.length && !chat.sessionId) clearChat(sessionStorage);
     else writeChat(sessionStorage, {
       sessionId: chat.sessionId, history: chat.history,
-      transcript: chat.transcript.map(({ role, content, saved_query }) => ({ role, content, saved_query })),
+      transcript: normalizeMessages(chat.transcript, true),
     });
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [chat.history, chat.sessionId, chat.transcript]);
@@ -252,12 +251,11 @@ export function ChatPage() {
           </div>
           <div className="chat-body">{item.role === 'user' ? item.content :
             <ChatMarkdown text={item.content} onError={(message) => dispatch({ type: 'error', message })}/>}</div>
-          {!!item.table?.rows.length && <TableDownloads prefix="agent-result" onError={(message) => dispatch({ type: 'error', message })}>
-            <thead><tr>{item.table.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
-            <tbody>{item.table.rows.map((row, i) => <tr key={i}>
-              {row.map((cell, j) => <td data-t="s" key={j}>{cell}</td>)}
-            </tr>)}</tbody>
-          </TableDownloads>}
+          {(item.table || item.result_ref) && <ChatResultTable key={item.result_ref} initial={item.table}
+            resultRef={item.result_ref} onError={(message) => dispatch({ type: 'error', message })}/>}
+          {item.role === 'assistant' && !item.result_ref && !item.table &&
+            /^Строк в результате: [1-9]\d*\.( Показана только часть результата\.)?$/.test(item.content) &&
+            <p>Таблица этого ответа не сохранилась. Чтобы получить актуальные данные, задайте вопрос ещё раз.</p>}
           {item.answered && <div className="chat-message-actions">
             <button className="save-prompt-button" type="button" disabled={full}
               title={full ? 'Удалите сохранённый промпт, чтобы освободить место' : 'Сохранить эту формулировку'}

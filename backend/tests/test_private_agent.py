@@ -3,7 +3,10 @@ import os
 import unittest
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
 import agent_service as agent
+from mcp.chat_tables import ChatTables
 from mcp import mcp_server, safe_sparql
 
 REAL = {
@@ -47,7 +50,40 @@ class PrivateAgentTests(unittest.TestCase):
                 self.assertIn('CRM_CANARY', data['result_table']['rows'][0])
                 self.assertEqual(data['history'], [])
                 self.assertEqual(response.headers['cache-control'], 'no-store')
+                with TestClient(agent.app) as client:
+                    ref = {"result_ref": data["result_ref"]}
+                    headers = {"X-Gateway-Secret": "fixture", "X-Authenticated-User": "signed-in-user"}
+                    restored = client.post("/api/agent/result", json=ref, headers=headers)
+                    self.assertEqual(restored.status_code, 200)
+                    self.assertEqual(restored.json(), data["result_table"])
+                    self.assertEqual(restored.headers["cache-control"], "no-store")
+                    for user, status in [("someone-else", 404), ("anonymous", 401)]:
+                        denied = client.post("/api/agent/result", json=ref, headers={**headers, "X-Authenticated-User": user})
+                        self.assertEqual(denied.status_code, status)
+                        self.assertNotIn("CRM_CANARY", denied.text)
+                    self.assertEqual(client.post("/api/agent/result", json=ref).status_code, 403)
             self.assertEqual(provider.call_count, 2)
+
+    def test_table_snapshot_expires_and_storage_is_bounded(self):
+        cache = ChatTables()
+        cache.per_owner = 1
+        cache.max_entries = 2
+        table = {"columns": ["name"], "rows": [["sample"]]}
+        with patch("mcp.chat_tables.time.monotonic", return_value=100):
+            first = cache.save("one", table)
+            second = cache.save("one", table)
+            self.assertIsNone(cache.read("one", first))
+            self.assertEqual(json.loads(cache.read("one", second)), table)
+            third = cache.save("two", table)
+            cache.save("three", table)
+            self.assertIsNone(cache.read("one", second))
+            cache.max_bytes = len(cache.read("two", third))
+            fourth = cache.save("four", table)
+            self.assertIsNone(cache.read("two", third))
+            self.assertIsNotNone(cache.read("four", fourth))
+        with patch("mcp.chat_tables.time.monotonic", return_value=100 + cache.ttl):
+            self.assertIsNone(cache.read("four", fourth))
+
 
     def test_incomplete_credentials_wrong_role_and_anonymous_mode_fail_closed(self):
         for override in [{'MCP_SAFE_SPARQL_USERNAME':'semantic_bi_prod'}, {'MCP_SAFE_SPARQL_PASSWORD':''},
