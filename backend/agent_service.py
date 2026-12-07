@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from common.paths import PROJECT_DIR
+from mcp.chat_tables import ChatTables
 from mcp.private_chat import answer as private_answer
 from mcp.safe_sparql import PRIVATE_MODE, private_chat_required, SYNTHETIC_MODE, synthetic_repository_enabled, validate_synthetic_result
 from query_library import QueryLibraryError, delete_published_query, list_published_queries, publish_query
@@ -39,6 +40,7 @@ AGENT_PROGRESS: dict[str, dict[str, str]] = {}
 AGENT_PROGRESS_OWNER: dict[str, str] = {}
 AGENT_SESSIONS: dict[str, list[dict[str, str]]] = {}
 AGENT_SESSIONS_LOCK = threading.RLock()
+CHAT_TABLES = ChatTables()
 
 
 def load_env() -> None:
@@ -1000,6 +1002,23 @@ async def agent_progress(request: FastAPIRequest) -> JSONResponse:
     return JSONResponse(progress, status_code=200)
 
 
+@app.post("/api/agent/result")
+async def read_chat_table(request: FastAPIRequest) -> Response:
+    headers = {"Cache-Control": "no-store"}
+    owner = request.headers.get("X-Authenticated-User")
+    if not os.environ.get("GATEWAY_AGENT_SECRET", "").strip() or not owner or owner == "anonymous":
+        return JSONResponse({"error": "Требуется вход"}, status_code=401, headers=headers)
+    try:
+        payload = _read_json_body(await request.body(), max_bytes=1024)
+        ref = payload.get("result_ref") if isinstance(payload, dict) else None
+    except ValueError:
+        ref = None
+    body = CHAT_TABLES.read(owner, ref) if isinstance(ref, str) else None
+    if body is None:
+        return JSONResponse({"error": "Таблица недоступна"}, status_code=404, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
+
+
 @app.post("/api/agent/profile")
 async def agent_profile(request: FastAPIRequest) -> Response:
     try:
@@ -1268,6 +1287,9 @@ def _run_agent(raw: bytes, request_id: str, authenticated_user: str = "anonymous
 
             response_payload = private_answer(
                 message, lambda messages: _polza_chat(messages, request_id=request_id), execute_local)
+            table = response_payload.get("result_table")
+            if table and table["rows"]:
+                response_payload["result_ref"] = CHAT_TABLES.save(authenticated_user, table)
             response_payload["request_id"] = request_id
             http_status, outcome = 200, "ok"
             set_agent_progress(request_id, "done", "Ответ готов")

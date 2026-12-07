@@ -136,21 +136,55 @@ test('private SELECT renders text cells and excludes their values from follow-up
   const marker = 'CRM_CANARY [link](https://example.invalid)';
   await page.route('**/api/agent/progress?*', route => route.fulfill({ json: { stage: 'done' } }));
   await page.route('**/api/agent/profile', route => route.fulfill({ json: {} }));
+  const table = (ref: string) => ({ columns: ['Сделка'], rows: [[marker + ' ' + ref]] });
   let requests = 0;
+  let unavailable = false;
+  await page.route('**/api/agent/result', route => {
+    const { result_ref } = route.request().postDataJSON();
+    expect(['ref-1', 'ref-2']).toContain(result_ref);
+    if (unavailable) return route.fulfill({ status: result_ref === 'ref-1' ? 404 : 503, json: {} });
+    return route.fulfill({ json: table(result_ref) });
+  });
   await page.route('**/api/agent', async route => {
-    requests++;
     expect(route.request().postData()).not.toContain('CRM_CANARY');
+    expect(route.request().postData()).not.toContain('ref-');
+    const ref = 'ref-' + ++requests;
     await route.fulfill({ json: { reply: 'Строк в результате: 1.', history: [],
-      result_table: { columns: ['Сделка'], rows: [[marker]] } } });
+      result_ref: ref, result_table: table(ref) } });
   });
   await page.goto('/agent');
   for (const [i, question] of ['Покажи одну сделку', 'А сколько сделок?'].entries()) {
     await page.locator('#chat-input').fill(question);
     await page.locator('#chat-send').click();
-    await expect(page.getByRole('cell', { name: marker })).toHaveCount(i + 1);
+    await expect(page.getByRole('cell', { name: marker + ' ref-' + (i + 1) })).toBeVisible();
   }
-  expect(requests).toBe(2);
+  await page.reload();
+  await expect(page.getByRole('cell', { name: marker + ' ref-1' })).toBeVisible();
+  await page.goto('/tools/queries');
+  await page.goto('/agent');
+  const answers = page.locator('.chat-assistant');
+  for (const i of [0, 1]) {
+    await expect(answers.nth(i).getByRole('cell')).toHaveText(marker + ' ref-' + (i + 1));
+  }
   await expect(page.locator('.chat-assistant table a')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Скачать CSV' })).toHaveCount(2);
-  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain('CRM_CANARY');
+  for (const [label, ext] of [['Скачать CSV', '.csv'], ['Скачать Excel', '.xlsx']]) {
+    const download = page.waitForEvent('download');
+    await answers.first().getByRole('button', { name: label }).click();
+    expect((await download).suggestedFilename().endsWith(ext)).toBe(true);
+  }
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain('CRM_CANARY');
+
+  unavailable = true;
+  await page.reload();
+  await expect(answers.first()).toContainText('Сохранённая таблица недоступна');
+  const retry = answers.last().getByRole('button', { name: 'Повторить загрузку таблицы' });
+  await expect(retry).toBeVisible();
+  unavailable = false;
+  await retry.click();
+  await expect(answers.last().getByRole('cell')).toHaveText(marker + ' ref-2');
+  await page.getByRole('button', { name: 'Сбросить чат' }).click();
+  await page.reload();
+  await expect(answers).toHaveCount(0);
+  expect(requests).toBe(2);
 });
