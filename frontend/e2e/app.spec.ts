@@ -188,3 +188,27 @@ test('private SELECT renders text cells and excludes their values from follow-up
   await expect(answers).toHaveCount(0);
   expect(requests).toBe(2);
 });
+
+test('saved SELECT is executed again through MCP and rendered as a table', async ({ page }) => {
+  const query = 'SELECT ?title WHERE { GRAPH ?g { ?s <https://example.org/bitrix24#title> ?title } } LIMIT 1';
+  await page.addInitScript(({ query }) => {
+    localStorage.setItem('agentSavedPrompts', JSON.stringify([{ prompt: 'Сделка', sparql: query }]));
+  }, { query });
+  let executions = 0;
+  await page.route('**/api/agent/query', async route => {
+    expect(route.request().postDataJSON()).toEqual({ query });
+    executions++;
+    await route.fulfill({ json: { tool_result: { content: [{ type: 'text', text: JSON.stringify({
+      status: 'ok', mode: 'server_result', truncated: false, effective_limit: 1,
+      bindings: [{ title: { type: 'literal', value: 'Сделка из MCP ' + executions } }],
+    }) }] } } });
+  });
+  await page.goto('/tools/queries');
+  await page.locator('#saved-query-list button').first().click();
+  for (const n of [1, 2]) {
+    await page.getByRole('button', { name: 'Проверить через MCP', exact: true }).click();
+    await expect(page.getByText('Сделка из MCP ' + n, { exact: true })).toBeVisible();
+  }
+  expect(executions).toBe(2);
+  await expect(page.getByRole('button', { name: 'Скачать CSV' })).toBeVisible();
+});

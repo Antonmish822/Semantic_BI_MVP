@@ -27,7 +27,7 @@ from starlette.concurrency import run_in_threadpool
 from common.paths import PROJECT_DIR
 from mcp.chat_tables import ChatTables
 from mcp.private_chat import answer as private_answer
-from mcp.safe_sparql import PRIVATE_MODE, private_chat_required, SYNTHETIC_MODE, synthetic_repository_enabled, validate_synthetic_result
+from mcp.safe_sparql import PRIVATE_MODE, private_chat_required, SYNTHETIC_MODE, synthetic_repository_enabled, validate_synthetic_result, validate_row_result
 from query_library import QueryLibraryError, delete_published_query, list_published_queries, publish_query
 
 
@@ -1076,10 +1076,13 @@ async def agent(request: FastAPIRequest) -> JSONResponse:
 async def agent_query_debug(request: FastAPIRequest) -> JSONResponse:
     raw = await request.body()
     request_id = profile_request_id(request.headers.get("X-Request-ID", ""))
-    return await run_in_threadpool(_run_query_debug, raw, request_id)
+    owner = request.headers.get("X-Authenticated-User", "anonymous")
+    response = await run_in_threadpool(_run_query_debug, raw, request_id, owner)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
-def _run_query_debug(raw: bytes, request_id: str) -> JSONResponse:
+def _run_query_debug(raw: bytes, request_id: str, authenticated_user: str = "anonymous") -> JSONResponse:
     started = time.monotonic()
     outcome = "error"
     status = 500
@@ -1117,12 +1120,22 @@ def _run_query_debug(raw: bytes, request_id: str) -> JSONResponse:
         tool = next((item for item in tools if item.get("name") == "sparql_select"), None)
         meta = tool.get("_meta") if isinstance(tool, dict) else None
         scope_mode = meta.get("scope_mode") if isinstance(meta, dict) else None
+        private_debug_allowed = private_chat_required() and scope_mode == PRIVATE_MODE
+        if private_chat_required() and not private_debug_allowed:
+            outcome, status = "scope_denied", 403
+            return _json_response({"error": "Доступ к SELECT для этого окружения ещё не настроен"}, status, request_id)
+        if private_debug_allowed and (
+            not os.environ.get("GATEWAY_AGENT_SECRET", "").strip()
+            or not authenticated_user or authenticated_user == "anonymous"
+        ):
+            outcome, status = "unauthorized", 401
+            return _json_response({"error": "Требуется вход"}, status, request_id)
         synthetic_debug_allowed = (
             scope_mode == SYNTHETIC_MODE
             and synthetic_repository_enabled()
             and os.environ.get("AGENT_QUERY_DEBUG_ALLOW_SYNTHETIC", "0").strip() == "1"
         )
-        if scope_mode != "projection" and not synthetic_debug_allowed:
+        if scope_mode != "projection" and not synthetic_debug_allowed and not private_debug_allowed:
             outcome, status = "scope_denied", 403
             payload = {"error": "Отладчик запросов разрешён для аналитической проекции. Синтетический режим включается только отдельным флагом на изолированном synthetic repository."}
             return _json_response(payload, status, request_id)
@@ -1131,7 +1144,15 @@ def _run_query_debug(raw: bytes, request_id: str) -> JSONResponse:
         result = _mcp_tool_call(
             "sparql_select", {"query": query}, request_id, mcp_calls - 1,
         )
-        safe_result = _model_safe_tool_result("sparql_select", result, synthetic=synthetic_debug_allowed)
+        if private_debug_allowed:
+            row_result = _mcp_content_json(result)
+            if row_result and row_result.get("status") == "ok":
+                validate_row_result(row_result, expected_mode=PRIVATE_MODE)
+                safe_result = {"content": [{"type": "text", "text": json.dumps(row_result, ensure_ascii=False)}]}
+            else:
+                safe_result = _model_safe_tool_result("sparql_select", result)
+        else:
+            safe_result = _model_safe_tool_result("sparql_select", result, synthetic=synthetic_debug_allowed)
         tool_payload = _answer_context(safe_result) or {"status": "invalid_response"}
         outcome = str(tool_payload.get("status", "unknown"))
         status = 200
