@@ -60,7 +60,7 @@ export function QueryDebuggerPage() {
   const [title, setTitle] = useState(editor.entry?.draftTitle ?? '');
   const [description, setDescription] = useState('');
   const [publishStatus, setPublishStatus] = useState('');
-  const [published, setPublished] = useState(false);
+  const [publishedSource, setPublishedSource] = useState<string>();
   const titleField = useRef<HTMLInputElement>(null);
   const tokenField = useRef<HTMLInputElement>(null);
   const running = useRef<AbortController | null>(null);
@@ -70,6 +70,10 @@ export function QueryDebuggerPage() {
   let parameterError = '';
   try { fields = describeParameters(editor.text); }
   catch (cause) { parameterError = cause instanceof Error ? cause.message : 'Ошибка параметров'; }
+  const publication = { title: title.trim(), description: description.trim(), query: editor.text.trim() };
+  const publicationSource = JSON.stringify(publication);
+  const published = publishedSource === publicationSource;
+  const canPublish = !!editor.entry && !!publication.query && !parameterError;
 
   useEffect(() => {
     document.title = 'Инструменты — Запросы — CRM Pulse';
@@ -91,7 +95,7 @@ export function QueryDebuggerPage() {
     abortVerification();
     if (entry.draftTitle !== undefined) setTitle(entry.draftTitle);
     setPublishStatus('');
-    setPublished(false);
+    setPublishedSource(undefined);
     setNotice(undefined);
     dispatch({ type: 'select', entry });
   }
@@ -123,7 +127,6 @@ export function QueryDebuggerPage() {
     if (running.current) return;
     dispatch({ type: 'run' });
     setPublishStatus('');
-    setPublished(false);
     let parameters: QueryValues;
     try { parameters = collectParameters(fields, editor.values); }
     catch (cause) {
@@ -151,7 +154,7 @@ export function QueryDebuggerPage() {
   }
 
   async function publish() {
-    if (!editor.result?.passed || publishing.current) return;
+    if (!canPublish || publishing.current) return;
     if (!title.trim()) {
       titleField.current?.focus();
       setPublishStatus('Укажите название запроса.');
@@ -165,17 +168,17 @@ export function QueryDebuggerPage() {
     const controller = new AbortController();
     publishing.current = controller;
     setPublishBusy(true);
-    setPublishStatus('Публикую шаблон…');
+    setPublishStatus('Сохраняю шаблон…');
     try {
       await apiJson('/api/published-queries', {
         method: 'POST', signal: controller.signal,
         headers: { 'Content-Type': 'application/json', ...toolsAuthorization(token) },
-        body: JSON.stringify({ title: title.trim(), description: description.trim(), query: editor.text.trim() }),
+        body: publicationSource,
       });
       if (controller.signal.aborted) return;
-      setPublishStatus('Запрос опубликован в общем каталоге. Открыть вкладку «Запросы».');
-      setNotice({ message: 'Параметризованный шаблон опубликован. Он доступен на вкладке «Запросы».' });
-      setPublished(true);
+      setPublishStatus('Запрос сохранён в общем каталоге. Откройте вкладку «Запросы».');
+      setNotice({ message: 'Шаблон сохранён. Он доступен на вкладке «Запросы».' });
+      setPublishedSource(publicationSource);
     } catch (error) {
       if (!controller.signal.aborted) setPublishStatus(error instanceof Error ? error.message : 'Не удалось опубликовать запрос.');
     } finally {
@@ -240,8 +243,9 @@ export function QueryDebuggerPage() {
               );
             }}>Копировать</button>
           </div>
-          <details id="query-publish-panel" className="query-publish-panel" hidden={!editor.result?.passed}>
-            <summary>Опубликовать проверенный запрос в каталоге</summary>
+          <details id="query-publish-panel" className="query-publish-panel" hidden={!editor.entry}>
+            <summary>Сохранить запрос в общем каталоге</summary>
+            <p className="panel-subtitle">Сохранение не выполняет запрос. Проверка через MCP доступна отдельно.</p>
             <label htmlFor="query-publish-title">Название<input id="query-publish-title" maxLength={120} autoComplete="off"
               ref={titleField} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Например, Сделки за период"/></label>
             <label htmlFor="query-publish-description">Описание<textarea id="query-publish-description" maxLength={500} rows={2}
@@ -249,7 +253,7 @@ export function QueryDebuggerPage() {
             <label htmlFor="query-admin-token">Токен администратора инструментов<input id="query-admin-token" type="password"
               ref={tokenField} autoComplete="off" value={token} onChange={(event) => setToken(event.target.value)} placeholder="ключ администратора"/></label>
             <button id="query-publish" className="secondary-button" type="button"
-              disabled={!editor.result?.passed || published || publishBusy} onClick={() => void publish()}>Опубликовать</button>
+              disabled={!canPublish || published || publishBusy} onClick={() => void publish()}>Сохранить в каталоге</button>
             <p id="query-publish-status" className="panel-subtitle" role="status" aria-live="polite">{publishStatus}</p>
           </details>
           <p id="query-editor-status" className="panel-subtitle" role="status" aria-live="polite">{editor.status}</p>

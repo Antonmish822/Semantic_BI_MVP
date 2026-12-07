@@ -515,3 +515,67 @@ test('theme survives reload', async ({ page }) => {
   await expect(toggle).toBeChecked();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 });
+
+test('query templates can be saved without MCP execution and after a blocked check', async ({ page }) => {
+  const template = 'SELECT * WHERE { ?s ?p {{value}} } LIMIT 5';
+  const saved: Array<{ title: string; description: string; query: string }> = [];
+  let executions = 0;
+  await page.addInitScript(({ template }) => {
+    localStorage.setItem('agentSavedPrompts', JSON.stringify([{ prompt: 'Запрос агента', sparql: template }]));
+    localStorage.setItem('crm-pulse-tools-admin-token', 'e2e-admin-token');
+  }, { template });
+  await page.route('**/api/agent/query', async route => {
+    executions++;
+    await route.fulfill({ status: 403, json: { error: 'Выполнение запросов отключено на стейдже' } });
+  });
+  await page.route('**/api/published-queries', async route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().headers().authorization).toMatch(/^Bearer-UTF8 /);
+    saved.push(route.request().postDataJSON());
+    await route.fulfill({ status: 201, json: { query: { id: `saved-${saved.length}` } } });
+  });
+  await page.goto('/tools/queries');
+  await page.locator('#saved-query-list button').first().click();
+  await page.getByText('Сохранить запрос в общем каталоге', { exact: true }).click();
+  await page.locator('#query-publish-title').fill('Шаблон без выполнения');
+  await page.getByRole('button', { name: 'Сохранить в каталоге', exact: true }).click();
+  await expect(page.locator('#query-publish-status')).toContainText('Запрос сохранён');
+  expect(executions).toBe(0);
+  expect(saved).toEqual([{ title: 'Шаблон без выполнения', description: '', query: template }]);
+  await expect(page.locator('#query-publish')).toBeDisabled();
+
+  const changed = 'SELECT * WHERE { ?s ?p ?o } LIMIT 2';
+  await page.locator('#saved-query-editor').fill(changed);
+  await expect(page.locator('#query-publish')).toBeEnabled();
+  await page.getByRole('button', { name: 'Проверить через MCP', exact: true }).click();
+  await expect(page.locator('#query-editor-status')).toContainText('Выполнение запросов отключено');
+  await page.locator('#query-publish-title').fill('После отказа MCP');
+  await page.locator('#query-publish').click();
+  await expect.poll(() => saved.length).toBe(2);
+  expect(executions).toBe(1);
+  expect(saved[1]).toEqual({ title: 'После отказа MCP', description: '', query: changed });
+});
+
+test('catalog saving still requires a nonempty template, title and admin token', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('agentSavedPrompts', JSON.stringify([{ prompt: 'Запрос агента', sparql: 'SELECT * WHERE {}' }]));
+  });
+  let saves = 0;
+  await page.route('**/api/published-queries', route => {
+    saves++;
+    return route.fulfill({ status: 201, json: { query: { id: 'unexpected' } } });
+  });
+  await page.goto('/tools/queries');
+  await page.locator('#saved-query-list button').first().click();
+  await page.getByText('Сохранить запрос в общем каталоге', { exact: true }).click();
+  await page.locator('#saved-query-editor').fill('  ');
+  await expect(page.locator('#query-publish')).toBeDisabled();
+  await page.locator('#saved-query-editor').fill('SELECT * WHERE {}');
+  await page.locator('#query-publish').click();
+  await expect(page.locator('#query-publish-status')).toHaveText('Укажите название запроса.');
+  await page.locator('#query-publish-title').fill('Нужен токен');
+  await page.locator('#query-publish').click();
+  await expect(page.locator('#query-admin-token')).toBeFocused();
+  await expect(page.locator('#query-publish-status')).toContainText('Введите ONTOLOGY_ADMIN_TOKEN');
+  expect(saves).toBe(0);
+});
