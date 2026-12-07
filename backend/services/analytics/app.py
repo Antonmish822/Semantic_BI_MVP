@@ -6,7 +6,7 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from rdflib.exceptions import ParserError
 
@@ -15,6 +15,7 @@ from services.analytics.classified_deals import BLOCK_IDS, read_classified_deals
 from services.analytics.dashboard_schema import effective_deals_profile, load_deals_profile
 from services.analytics.deal_classification import VALUE_CODE
 from services.analytics.deal_risk import ActivityInactivity
+from services.analytics.employee_cards import mark_available_cards, router as employee_cards_router, viewer_enabled
 from services.analytics.employees_profile import effective_employees_profile
 from services.analytics.leads_profile import effective_leads_profile
 from services.analytics.domain import (
@@ -33,6 +34,7 @@ from services.analytics.domain import (
 )
 
 app = FastAPI(title="Semantic BI Analytics", docs_url=None, redoc_url=None)
+app.include_router(employee_cards_router)
 logger = logging.getLogger(__name__)
 
 
@@ -125,15 +127,24 @@ def employee_recent_activities(project: str = "all", employee: str = "all", gene
 
 
 @app.get("/api/employee-portfolio")
-def employee_portfolio(generation: str, project: str = "all"):
+def employee_portfolio(request: Request, generation: str, project: str = "all"):
     try:
         profile = _profile_generation(generation, effective_employees_profile)
         if profile is None:
             return _stale_employees_profile()
         if not _valid_category(project):
             return _bad_filter("Неизвестная категория проекта")
-        payload = profile.portfolio(_dashboard_store(), project, datetime.now(timezone.utc))
+        store = _dashboard_store()
+        if profile.generation == 0:
+            pulse_payload = get_pulse(project)
+            payload = {key: pulse_payload[key] for key in ("available", "backend", "as_of") if key in pulse_payload}
+            payload["employees"] = [dict(row) for row in pulse_payload.get("employees", [])]
+        else:
+            payload = profile.portfolio(store, project, datetime.now(timezone.utc))
         payload["categories"] = get_categories()
+        if viewer_enabled(request):
+            mark_available_cards(request, store, payload.get("employees", []))
+            return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
         return payload
     except (sqlite3.Error, SyntaxError, ParserError):
         return _unavailable("Выпуск «Сотрудников» недоступен", status=503)
@@ -232,7 +243,7 @@ def view_state(page: str = "deals", project: str = "all", category: str = "all",
 
 
 @app.get("/api/dashboard-schema")
-def dashboard_schema(page: str = "deals"):
+def dashboard_schema(request: Request, page: str = "deals"):
     if not _dashboard_schema_enabled():
         return _unavailable("Схема дашборда отключена", status=404)
     if page not in {"deals", "leads", "employees"}:
@@ -241,7 +252,11 @@ def dashboard_schema(page: str = "deals"):
         if page == "leads":
             return effective_leads_profile(create_store_client).schema
         if page == "employees":
-            return effective_employees_profile(create_store_client).schema
+            schema = effective_employees_profile(create_store_client).schema
+            if viewer_enabled(request):
+                schema["employee_cards_enabled"] = True
+                return JSONResponse(schema, headers={"Cache-Control": "private, no-store"})
+            return schema
         profile = effective_deals_profile(create_store_client, load_deals_profile)
         if profile.active_deal and create_store_client().backend != "graphdb":
             return _unavailable("Пользовательская классификация требует GraphDB", status=503)
@@ -259,7 +274,7 @@ def _profile_generation(generation: str, loader):
     if not _dashboard_schema_enabled():
         return None
     profile = loader(create_store_client)
-    return profile if generation == profile.generation else None
+    return profile if generation == str(profile.generation) else None
 
 
 def _dashboard_store():

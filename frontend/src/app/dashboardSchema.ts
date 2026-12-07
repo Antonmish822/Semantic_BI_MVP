@@ -137,7 +137,8 @@ const profileRoles = {
   leads: ['reportable_lead', 'conversion_deal'],
   employees: ['reportable_user', 'portfolio_deal', 'reportable_lead', 'conversion_deal'],
 } as const;
-export type RoleProfile = { generation?: string; labels?: Record<string, string>; responseRule?: LeadResponseRule };
+export type RoleProfile = { generation?: string; labels?: Record<string, string>; responseRule?: LeadResponseRule;
+  employeeCards?: boolean };
 
 function validWorkCalendar(value: unknown) {
   return isRecord(value) && typeof value.timezone === 'string' && !!value.timezone.trim() &&
@@ -162,11 +163,13 @@ function readLeadResponseRule(value: unknown): LeadResponseRule | undefined {
 export async function loadRoleProfile(page: keyof typeof profileRoles, signal: AbortSignal): Promise<RoleProfile> {
   try {
     const schema = await apiJson<{ schema_version?: number; page?: string; generation?: string | number;
-      classifications?: Record<string, { label?: string }>; response_rule?: unknown }>(`/api/dashboard-schema?page=${page}`, {
+      classifications?: Record<string, { label?: string }>; response_rule?: unknown;
+      employee_cards_enabled?: boolean }>(`/api/dashboard-schema?page=${page}`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
     });
     if (schema.schema_version === 1 && schema.page === page) {
-      if (schema.generation === 0) return {};
+      const employeeCards = page === 'employees' && schema.employee_cards_enabled === true;
+      if (schema.generation === 0) return employeeCards ? { employeeCards } : {};
       if (typeof schema.generation === 'string' && /^[a-f0-9]{64}$/.test(schema.generation)) {
         const labels: Record<string, string> = {};
         for (const role of profileRoles[page]) {
@@ -174,7 +177,8 @@ export async function loadRoleProfile(page: keyof typeof profileRoles, signal: A
           if (typeof label !== 'string' || !label.trim()) invalidSchema();
           labels[role] = label;
         }
-        return { generation: schema.generation, labels, responseRule: page === 'leads' ? readLeadResponseRule(schema.response_rule) : undefined };
+        return { generation: schema.generation, labels, employeeCards,
+          responseRule: page === 'leads' ? readLeadResponseRule(schema.response_rule) : undefined };
       }
     }
     invalidSchema();

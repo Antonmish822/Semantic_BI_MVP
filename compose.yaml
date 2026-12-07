@@ -20,6 +20,8 @@ services:
       ONTOLOGY_SERVICE_URL: http://ontology-service:8094
       AUTH_INTERNAL_SECRET: ${AUTH_INTERNAL_SECRET:-local-auth-disabled-secret}
       ONTOLOGY_ADMIN_TOKEN: ""
+      EMPLOYEE_CARD_INTERNAL_SECRET: ""
+      EMPLOYEE_CARD_MCP_SECRET: ""
       POLZA_API_KEY: ""
       # OAuth credentials are available only to auth-service.
       YANDEX_CLIENT_ID: ""
@@ -71,8 +73,11 @@ services:
       GRAPH_PREFIX: ""
       MCP_AUTH_TOKEN: ""
       AGENT_MCP_AUTH_TOKEN: ""
+      EMPLOYEE_CARD_INTERNAL_SECRET: ""
+      EMPLOYEE_CARD_MCP_SECRET: ""
       POLZA_API_KEY: ""
       ONTOLOGY_ADMIN_TOKEN: ""
+      EMPLOYEE_CARD_VIEW_SECRET: ""
     depends_on:
       - auth-redis
     healthcheck:
@@ -122,6 +127,8 @@ services:
       YANDEX_REDIRECT_URI: ""
       AUTH_INTERNAL_SECRET: ""
       DASHBOARD_INTERNAL_SECRET: ""
+      EMPLOYEE_CARD_AGENT_URL: http://agent-service:8091
+      EMPLOYEE_CARD_MCP_SECRET: ""
       POLZA_API_KEY: ""
       ONTOLOGY_ADMIN_TOKEN: ""
     healthcheck:
@@ -161,6 +168,9 @@ services:
       YANDEX_REDIRECT_URI: ""
       AUTH_INTERNAL_SECRET: ""
       AGENT_MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      EMPLOYEE_CARD_AGENT_URL: http://agent-service:8091
+      EMPLOYEE_CARD_MCP_SECRET: ""
+      EMPLOYEE_CARD_VIEW_SECRET: ""
     command: ["uvicorn", "services.ontology.app:app", "--host", "0.0.0.0", "--port", "8094", "--no-access-log"]
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8094/health', timeout=2)"]
@@ -209,6 +219,7 @@ services:
       YANDEX_PROFILE_URL: ""
       AUTH_INTERNAL_SECRET: ""
       DASHBOARD_INTERNAL_SECRET: ""
+      EMPLOYEE_CARD_VIEW_SECRET: ""
     command: ["python", "backend/agent_service.py"]
     depends_on:
       - mcp-graphdb
@@ -245,6 +256,8 @@ services:
       YANDEX_PROFILE_URL: ""
       AUTH_INTERNAL_SECRET: ""
       DASHBOARD_INTERNAL_SECRET: ""
+      EMPLOYEE_CARD_INTERNAL_SECRET: ""
+      EMPLOYEE_CARD_VIEW_SECRET: ""
     command: ["python", "-m", "mcp.mcp_server"]
     extra_hosts:
       - "host.docker.internal:host-gateway"

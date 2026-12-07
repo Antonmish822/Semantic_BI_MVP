@@ -105,6 +105,12 @@ function QueryCard({ item, canDelete, notice, remove }: {
     <div className="published-query-actions">
       <button type="button" className="secondary-button" onClick={openDebugger}>Открыть в отладчике</button>
       <button type="button" className="secondary-button" onClick={() => {
+        void copyText(item.id).then(
+          () => notice({ message: 'ID опубликованного запроса скопирован.' }),
+          () => notice({ message: `ID запроса — ${item.id}` }),
+        );
+      }}>Копировать ID</button>
+      <button type="button" className="secondary-button" onClick={() => {
         void copyText(item.query).then(
           () => notice({ message: 'Шаблон скопирован. Плейсхолдеры {{имя}} сохранены.' }),
           () => notice({ message: 'Не удалось скопировать запрос: проверьте разрешение браузера на буфер обмена.', error: true }),

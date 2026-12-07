@@ -15,6 +15,7 @@ export type Category = { id: string; name: string };
 export type PortfolioEntry = {
   uri?: string; name?: string; active_deals?: number; activities_24h?: number;
   activities_7d?: number; activities_30d?: number; inactive_deals_7d?: number;
+  card_available?: boolean;
 };
 export type PulseResponse = {
   available: boolean;

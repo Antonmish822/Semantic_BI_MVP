@@ -24,6 +24,9 @@ const leadSlaTask = ['Первая реакция и SLA лидов',
 const employeesTask = ['Класс для «Сотрудников»',
   'Предложи именованный класс сотрудников в urn:crm-pulse:dashboard-class:. Используй owl:equivalentClass с пересечением b24:User и ограничений owl:hasValue для b24:active (true или false) либо точного кода b24:department. Для действующих сотрудников используй b24:active true. Сохрани URI owl:Ontology и существующие классы.'];
 
+const employeeCardTask = ['Создать карточку сотрудника',
+  'Создай TTL карточки для текущего файла. Укажи сотрудника по фамилии и, если нужно, имени. Сделай опубликованный запрос общим источником карточки. Если запрос агрегатный с {{employee_id}}, привяжи employee_id к SelectedEmployeeId и добавь числовой блок count. Если запрос возвращает строки по конкретному сотруднику, указанному фамилией или URI, в том числе через GRAPH и OPTIONAL, не добавляй card:parameter, используй card:Table и только проверенные колонки. Сохрани URI текущей онтологии. Сотрудник и ID запроса — '];
+
 function SuggestionCard({ result, apply, fix, recalculate, blocked }: {
   result: Suggestion; apply: () => void; fix: () => void; recalculate: () => void; blocked: boolean;
 }) {
@@ -186,7 +189,8 @@ export function OntologyAssistant({ token, context, config, unavailableConfig, n
         </div>
       </div>
       <aside className="assistant-quick-tasks"><h3>Быстрые задачи</h3>
-        {(context.slug.startsWith('dashboard-') ? [...tasks, dashboardTask, leadsTask, leadSlaTask, employeesTask, redDealTask, activityTask] : tasks).map(([title, task]) => <button key={title} type="button" data-prompt={task} className="secondary-button"
+        {(context.slug.startsWith('dashboard-employee-') ? [employeeCardTask] : context.slug.startsWith('dashboard-')
+          ? [...tasks, dashboardTask, leadsTask, leadSlaTask, employeesTask, redDealTask, activityTask] : tasks).map(([title, task]) => <button key={title} type="button" data-prompt={task} className="secondary-button"
           disabled={working} onClick={() => {
             setPrompt(task);
             promptInput.current?.focus();

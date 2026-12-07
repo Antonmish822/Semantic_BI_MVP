@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
 from common.paths import WEB_STATIC_DIR
+from common.employee_card_sources import VIEW_SECRET_HEADER, configured_secret
 
 
 STATIC = Path(os.environ.get("WEB_STATIC_DIR", str(WEB_STATIC_DIR)))
@@ -25,6 +26,7 @@ ROUTE_TABLE = (
     ("analytics", "/api/recent-activities", ("GET",)),
     ("analytics", "/api/employee-recent-activities", ("GET",)),
     ("analytics", "/api/employee-portfolio", ("GET",)),
+    ("analytics", "/api/employee-cards/", ("GET", "POST")),
     ("analytics", "/api/lead-pulse", ("GET",)),
     ("analytics", "/api/lead-conversion-trend", ("GET",)),
     ("analytics", "/api/lead-employee-pulse", ("GET",)),
@@ -155,6 +157,12 @@ async def _proxy(name: str, request: Request, user_id: str | None = None) -> Res
         if len(secret) >= 32:
             headers["x-authenticated-user"] = user_id
             headers["x-dashboard-secret"] = secret
+    if name == "analytics" and user_id and (request.url.path.startswith("/api/employee-cards/")
+                                          or request.url.path in {"/api/dashboard-schema", "/api/employee-portfolio"}):
+        secret = configured_secret("EMPLOYEE_CARD_VIEW_SECRET")
+        if secret:
+            headers["x-authenticated-user"] = user_id
+            headers[VIEW_SECRET_HEADER] = secret
     try:
         async with httpx.AsyncClient(timeout=float(os.environ.get("SERVICE_PROXY_TIMEOUT", "60")),
                                      follow_redirects=False) as client:

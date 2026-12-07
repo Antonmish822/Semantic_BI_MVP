@@ -11,11 +11,15 @@ from typing import Any
 from .mcp_queries import QueryDefinitionError, has_named_query, list_named_queries, render_named_query
 from .mcp_schema import load_published_schema, load_schema_summary
 from .safe_sparql import (
-    SYNTHETIC_MODE, SafeQueryError, configured_max_rows, execute as execute_safe_sparql,
-    execute_synthetic, policy_from_env, select_mode,
+    SYNTHETIC_MODE, SafeQueryError, configured_max_rows, describe_employee_source, execute as execute_safe_sparql,
+    employee_projection_id, execute_synthetic, policy_from_env, select_mode, synthetic_repository_enabled,
 )
+from .employee_card_details import compile_detail_query, execute_detail_query, detail_projection_id
+from .employee_card_context import source_context
+from .employee_card_response import is_response_query, describe_response_query, execute_response_query
 from ontology import list_published_ontologies, describe_ontology, class_statistics
 from ontology.schema import graph_uri as ontology_graph_uri
+from common.employee_card_sources import SECRET_HEADER, SOURCE_METHODS, configured_secret, valid_employee_id, valid_fingerprint
 from common.rdf_transport import create_rdf_transport
 from common.runtime import load_env, open_profile_log, profile_error, profile_event, profile_request_id
 
@@ -206,6 +210,60 @@ def _handle_tool_call(name: str, arguments: dict[str, Any], request_id: str = ""
     raise JsonRpcError("Неизвестный инструмент", -32601)
 
 
+def _employee_card_source(method: str, params: object, request_id: str) -> dict[str, Any]:
+    execute = method == SOURCE_METHODS["execute"]
+    keys = {"query", "employee_id"} if execute else {"query"}
+    optional = {"projection_id", "parameters"} if execute else {"employee_id"}
+    if not isinstance(params, dict) or not keys <= params.keys() <= keys | optional or not isinstance(params["query"], str):
+        return {"status": "invalid_query"}
+    if "employee_id" in params and not valid_employee_id(params["employee_id"]):
+        return {"status": "invalid_employee_id"}
+    metric = is_response_query(params["query"])
+    if "parameters" in params and not metric:
+        return {"status": "invalid_query"}
+    try:
+        policy, config = source_context(params["query"], repository_only=metric)
+    except SafeQueryError as exc:
+        if exc.status == "repository_configuration_invalid":
+            return {"status": "disabled", "reason": exc.status}
+        return {"status": exc.status}
+    # Both aggregate and row sources use the bounded transport, with normal RDF
+    # credentials in repository mode. No process environment is mutated.
+    from .safe_sparql import _transport
+    transport = (lambda query: _transport(query, store_config=config, explicit_only=True)) if config else None
+    extra = {"mode": "repository"} if config else {}
+    detail = "{{employee_id}}" not in params["query"]
+    expected_projection = detail_projection_id(policy) if detail else employee_projection_id(policy)
+    if "projection_id" in params and (not valid_fingerprint(params["projection_id"])
+                                       or params["projection_id"] != expected_projection):
+        return {"status": "projection_conflict"}
+    try:
+        if metric:
+            if "employee_id" not in params:
+                return {"status": "invalid_employee_id"}
+            if execute:
+                return execute_response_query(params["query"], params["employee_id"], params.get("parameters"), request_id=request_id)
+            return describe_response_query(params["query"], params["employee_id"])
+        if detail:
+            if "employee_id" not in params:
+                return {"status": "invalid_employee_id"}
+            if execute:
+                result = execute_detail_query(params["query"], policy, employee_id=params["employee_id"],
+                                              request_id=request_id, transport=transport)
+                return {**result, **extra}
+            compiled = compile_detail_query(params["query"], policy, employee_id=params["employee_id"])
+            return {**extra, "status": "ok", "parameters": {}, "columns": compiled.columns,
+                    "effective_limit": compiled.limit, "projection_id": expected_projection,
+                    "employee_identity": compiled.employee_identity}
+        if execute:
+            result = execute_safe_sparql(params["query"], policy, request_id=request_id,
+                                         employee_id=params["employee_id"], transport=transport)
+            return {**result, **extra}
+        return {**describe_employee_source(params["query"], policy), **extra}
+    except SafeQueryError as exc:
+        return {"status": exc.status}
+
+
 class MCPHandler(BaseHTTPRequestHandler):
     server_version = "SemanticBIMCP/0.1"
 
@@ -249,6 +307,17 @@ class MCPHandler(BaseHTTPRequestHandler):
                 result = {}
             elif method == "ping":
                 result = {}
+            elif method in SOURCE_METHODS.values():
+                secret = configured_secret("EMPLOYEE_CARD_MCP_SECRET")
+                supplied = self.headers.get(SECRET_HEADER, "")
+                if not secret or not hmac.compare_digest(secret.encode(), supplied.encode()):
+                    self.send_response(403)
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
+                timing["method"] = method
+                result = _employee_card_source(method, payload.get("params"), request_id)
+                timing["tool_status"] = result["status"]
             elif method == "tools/list":
                 result = {"tools": _tool_schemas()}
             elif method == "tools/call":
@@ -282,6 +351,8 @@ class MCPHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             if isinstance(exc, JsonRpcError):
                 code, message = exc.code, str(exc)
+            elif timing["method"] in SOURCE_METHODS.values():
+                code, message = -32099, "Внутренняя ошибка источника карточки"
             else:
                 code, message = -32099, f"Внутренняя ошибка: {exc}"
             timing.update(outcome="jsonrpc_error", rpc_code=code, error_class=profile_error(exc))

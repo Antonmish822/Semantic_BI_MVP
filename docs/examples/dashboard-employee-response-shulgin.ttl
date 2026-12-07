@@ -1,0 +1,48 @@
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix card: <urn:crm-pulse:employee-card:> .
+@prefix def: <urn:crm-pulse:dashboard-class:> .
+
+<urn:bitrix24:ontology:dashboard-employee-response-shulgin> a owl:Ontology .
+
+def:ResponseCard a card:EmployeeCard ;
+    rdfs:label "Реакция по лидам Шульгина"@ru ;
+    card:employeeLastName "Шульгин" ;
+    card:source def:RollingResponse ;
+    card:blocks (def:Average def:Sample def:Unanswered def:PreviousMonth) .
+
+# Replace the placeholder ID in both sources with the same published query ID.
+def:RollingResponse a card:PublishedQuerySource ;
+    card:queryId "11111111111111111111111111111111" ;
+    card:parameter [ card:name "date_from" ; card:from card:PeriodStart ],
+                   [ card:name "date_to" ; card:from card:PeriodEnd ] ;
+    card:period [ card:lastDays 10 ] .
+
+def:Average a card:Number ;
+    rdfs:label "Средняя реакция за последние 10 дней"@ru ;
+    card:valueColumn "response_minutes" ;
+    card:format card:Minutes .
+
+def:Sample a card:Number ;
+    rdfs:label "Лидов с реакцией"@ru ;
+    card:valueColumn "sample_size" ;
+    card:format card:Integer .
+
+def:Unanswered a card:Number ;
+    rdfs:label "Лидов без реакции"@ru ;
+    card:valueColumn "unanswered_count" ;
+    card:format card:Integer .
+
+def:MonthResponse a card:PublishedQuerySource ;
+    card:queryId "11111111111111111111111111111111" ;
+    card:parameter [ card:name "date_from" ; card:from card:PeriodStart ],
+                   [ card:name "date_to" ; card:from card:PeriodEnd ] ;
+    card:period [ card:start "2026-11-01T00:00:00Z"^^xsd:dateTime ;
+                  card:end "2026-12-01T00:00:00Z"^^xsd:dateTime ] .
+
+def:PreviousMonth a card:Number ;
+    rdfs:label "Средняя реакция за ноябрь"@ru ;
+    card:source def:MonthResponse ;
+    card:valueColumn "response_minutes" ;
+    card:format card:Minutes .

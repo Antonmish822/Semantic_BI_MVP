@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,7 @@ from rdflib.plugins.sparql.parser import parseQuery
 from rdflib.plugins.sparql.parserutils import CompValue
 from pyparsing import ParseResults
 
+from common.employee_card_sources import EMPLOYEE_IRI_PREFIX, iso_day, valid_employee_id
 from .mcp_security import _without_comments
 
 POLICY_VERSION = "synthetic-policy-v1"
@@ -35,6 +37,19 @@ MAX_AGENT_BYTES = 64 * 1024
 MAX_CONCURRENCY = 2
 _slots = threading.BoundedSemaphore(MAX_CONCURRENCY)
 SYNTHETIC_MODE = "synthetic_repository"
+_RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+_B24 = "https://example.org/bitrix24#"
+_EMPLOYEE_VARIABLE = "?employee_id"
+_EMPLOYEE_MARKER = "{{employee_id}}"
+_EMPLOYEE_RELATIONS = {
+    _B24 + "Activity": _B24 + "responsible",
+    _B24 + "Deal": _B24 + "assignedTo",
+    _B24 + "Lead": _B24 + "assignedTo",
+}
+_PURE_TIME_FUNCTIONS = {
+    "http://www.w3.org/2001/XMLSchema#dateTime",
+    "http://www.ontotext.com/sparql/functions/asMillis",
+}
 
 
 class SafeQueryError(Exception):
@@ -106,18 +121,14 @@ def build_synthetic_select(query: str, *, named_template: bool = False) -> tuple
             if isinstance(node, CompValue):
                 if node.name in {"ServiceGraphPattern", "DatasetClause"}:
                     raise SafeQueryError("unsupported_query")
-                if node.name == "Function" and not named_template:
-                    raise SafeQueryError("unsupported_query")
         # Check resolved names too, including IRIs supplied through PREFIX or BASE.
         algebra = translateQuery(parsed).algebra
         for node in _sparql_nodes(algebra):
-            if isinstance(node, CompValue) and node.name == "Function" and (
-                not named_template or str(node["iri"]) != "http://www.w3.org/2001/XMLSchema#dateTime"
-            ):
+            if isinstance(node, CompValue) and node.name == "Function" and str(node["iri"]) not in _PURE_TIME_FUNCTIONS:
                 raise SafeQueryError("unsupported_query")
             if isinstance(node, URIRef):
                 host = urllib.parse.urlsplit(str(node)).hostname
-                if host and any(host == domain or host.endswith("." + domain) for domain in (
+                if str(node) not in _PURE_TIME_FUNCTIONS and host and any(host == domain or host.endswith("." + domain) for domain in (
                     "ontotext.com", "rdf4j.org", "openrdf.org",
                 )):
                     raise SafeQueryError("unsupported_query")
@@ -221,6 +232,11 @@ class ProjectionPolicy:
     snapshot_id: str = ""
     generated_at: str = ""
     entailment: str = "none"
+    date_dimensions: frozenset[str] = frozenset()
+    employee_detail_columns: frozenset[str] = frozenset()
+    employee_detail_graph_prefix: str = ""
+    employee_repository: bool = False
+    repository_id: str = ""
 
 
 def policy_from_env() -> ProjectionPolicy | None:
@@ -283,6 +299,18 @@ def policy_from_env() -> ProjectionPolicy | None:
                 return None
             if any(not isinstance(value, str) or not value or len(value.encode("utf-8")) > 64 for value in values):
                 return None
+        dates = cfg.get("date_dimensions", [])
+        if (not isinstance(dates, list) or not set(dates) <= set(dimensions)
+                or any(not iso_day(value) for key in dates for value in dimension_values[key])):
+            return None
+        detail_columns = cfg.get("employee_detail_columns", [])
+        if (not isinstance(detail_columns, list) or not set(detail_columns) <=
+                {"activity", "activityDate", "subject", "lead", "leadTitle"} or len(detail_columns) != len(set(detail_columns))):
+            return None
+        detail_prefix = cfg.get("employee_detail_graph_prefix", "")
+        if not isinstance(detail_prefix, str) or detail_prefix and (not valid_uri(detail_prefix) or len(detail_prefix) < 12
+                              or len(detail_prefix) > 256 or not detail_prefix.endswith(":")):
+            return None
         return ProjectionPolicy(
             version=version,
             graph_uri=graph, classes=frozenset(classes), predicates=frozenset(predicates),
@@ -294,6 +322,9 @@ def policy_from_env() -> ProjectionPolicy | None:
             max_rows=max(1, min(100, int(cfg.get("max_rows", 100)))),
             snapshot_id=snapshot_id, generated_at=generated_at,
             entailment=entailment,
+            date_dimensions=frozenset(dates),
+            employee_detail_columns=frozenset(detail_columns),
+            employee_detail_graph_prefix=detail_prefix,
         )
     except (ValueError, TypeError, KeyError, OverflowError):
         return None
@@ -310,7 +341,7 @@ _TRIPLE = re.compile(r"\s*(\?[A-Za-z_]\w*)\s+(a|<[^<>\s]+>|[A-Za-z][\w-]*:[\w.-]
 
 def _expand(token: str, prefixes: dict[str, str]) -> str:
     if token.lower() == "a":
-        return "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+        return _RDF_TYPE
     if token.startswith("<") and token.endswith(">"):
         return token[1:-1]
     prefix, local = token.split(":", 1)
@@ -319,9 +350,37 @@ def _expand(token: str, prefixes: dict[str, str]) -> str:
     return prefixes[prefix] + local
 
 
-def validate_and_build(query: str, policy: ProjectionPolicy) -> tuple[str, int]:
+@dataclass(frozen=True)
+class _ProjectionQuery:
+    sparql: str
+    limit: int
+    alias: str
+    group: str | None
+
+
+def _bind_employee(triples: list[tuple[str, str, str]], count: str, alias: str, group: str | None) -> None:
+    counted_classes = {o for s, p, o in triples if s == count and p == _RDF_TYPE}
+    relation = _EMPLOYEE_RELATIONS.get(next(iter(counted_classes))) if len(counted_classes) == 1 else None
+    link = (count, relation, _EMPLOYEE_VARIABLE)
+    user_type = (_EMPLOYEE_VARIABLE, _RDF_TYPE, _B24 + "User")
+    employee_triples = [triple for triple in triples if _EMPLOYEE_VARIABLE in triple]
+    if (relation is None or _EMPLOYEE_VARIABLE in {count, alias, group} or group == "?count"
+            or link not in employee_triples or any(triple not in {link, user_type} for triple in employee_triples)):
+        raise SafeQueryError("scope_denied")
+    if user_type not in triples:
+        triples.append(user_type)
+
+
+def _compile(query: str, policy: ProjectionPolicy, *, employee_id: str | None = None) -> _ProjectionQuery:
     if not isinstance(query, str) or len(query.encode("utf-8")) > MAX_QUERY_BYTES:
         raise SafeQueryError("invalid_query")
+    if employee_id is not None:
+        if not valid_employee_id(employee_id):
+            raise SafeQueryError("invalid_employee_id")
+        query = _without_comments(query)
+        if query.count(_EMPLOYEE_MARKER) != 1 or re.search(r"[?$]employee_id\b", query, re.IGNORECASE):
+            raise SafeQueryError("invalid_employee_template")
+        query = query.replace(_EMPLOYEE_MARKER, _EMPLOYEE_VARIABLE)
     try:
         parseQuery(query)  # Full syntax parse before any transport is possible.
     except Exception as exc:
@@ -340,7 +399,7 @@ def validate_and_build(query: str, policy: ProjectionPolicy) -> tuple[str, int]:
         if not s.startswith("?"):
             raise SafeQueryError("unsupported_query")
         predicate = _expand(p, prefixes)
-        if predicate not in policy.predicates and predicate != "http://www.w3.org/1999/02/22-rdf-syntax-ns#type":
+        if predicate not in policy.predicates and predicate != _RDF_TYPE:
             raise SafeQueryError("scope_denied")
         obj = o if o.startswith("?") else _expand(o, prefixes)
         if predicate.endswith("#type") and obj not in policy.classes:
@@ -350,19 +409,22 @@ def validate_and_build(query: str, policy: ProjectionPolicy) -> tuple[str, int]:
         if len(triples) > 12:
             raise SafeQueryError("unsupported_query")
     count_var, alias, group = match["count"], match["alias"], match["group"]
+    if employee_id is not None:
+        _bind_employee(triples, count_var, alias, group)
     variables = {x for triple in triples for x in (triple[0], triple[2]) if x.startswith("?")}
-    type_uri = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
     type_map: dict[str, set[str]] = {}
     for subject, predicate, obj in triples:
-        if predicate == type_uri:
+        if predicate == _RDF_TYPE:
             if obj not in policy.classes:
                 raise SafeQueryError("scope_denied")
             type_map.setdefault(subject, set()).add(obj)
     typed_entities = set(type_map)
     if count_var not in typed_entities:
         raise SafeQueryError("scope_denied")
+    if employee_id is not None and group in typed_entities:
+        raise SafeQueryError("scope_denied")
     for subject, predicate, obj in triples:
-        if predicate == type_uri:
+        if predicate == _RDF_TYPE:
             continue
         if not obj.startswith("?"):
             raise SafeQueryError("unsupported_query")
@@ -392,12 +454,62 @@ def validate_and_build(query: str, policy: ProjectionPolicy) -> tuple[str, int]:
     if limit < 1:
         raise SafeQueryError("invalid_query")
     # Fixed graph and RDF terms come only from the server policy or validated AST.
-    pattern = " ".join(f"{s} <{p}> {(' <' + o + '>') if not o.startswith('?') else o} ." for s, p, o in triples)
+    parts = []
+    if policy.employee_repository and any(v.startswith("?__card_") for v in variables):
+        raise SafeQueryError("unsupported_query")
+    for i, (s, p, o) in enumerate(triples):
+        if policy.employee_repository and p == _RDF_TYPE:
+            continue
+        triple = f"{s} <{p}> {(' <' + o + '>') if not o.startswith('?') else o} ."
+        if policy.employee_repository:
+            subject_classes = type_map.get(s, set())
+            if len(subject_classes) != 1:
+                raise SafeQueryError("scope_denied")
+            entity_kind = next(iter(subject_classes)).removeprefix(_B24).lower()
+            prefix = policy.employee_detail_graph_prefix + entity_kind + ":"
+            graph = f"?__card_graph{i}"
+            triple = (f"GRAPH {graph} {{ {triple} }} FILTER(STRSTARTS(STR({graph}), "
+                      f"{Literal(prefix).n3()}))")
+        parts.append(triple)
+    pattern = " ".join(parts)
+    if employee_id is not None:
+        pattern += f" VALUES {_EMPLOYEE_VARIABLE} {{ <{EMPLOYEE_IRI_PREFIX}{employee_id}> }}"
     group_clause = f" GROUP BY {group}" if group else ""
     order_clause = f" ORDER BY {group}" if group else ""
+    dataset = "FROM <http://www.ontotext.com/disable-sameAs>" if policy.employee_repository else f"FROM <{policy.graph_uri}>"
     generated = (f"SELECT {group + ' ' if group else ''}(COUNT(DISTINCT {count_var}) AS {alias}) "
-                 f"FROM <{policy.graph_uri}> WHERE {{ {pattern} }}{group_clause}{order_clause} LIMIT {limit + 1}")
-    return generated, limit
+                 f"{dataset} WHERE {{ {pattern} }}{group_clause}{order_clause} LIMIT {limit + 1}")
+    return _ProjectionQuery(generated, limit, alias[1:], group)
+
+
+def validate_and_build(query: str, policy: ProjectionPolicy) -> tuple[str, int]:
+    compiled = _compile(query, policy)
+    return compiled.sparql, compiled.limit
+
+
+def employee_projection_id(policy: ProjectionPolicy) -> str:
+    if policy.employee_repository:
+        return policy.repository_id
+    scope = (os.environ.get("MCP_SAFE_SPARQL_URL", "").rstrip("/"),
+             os.environ.get("MCP_SAFE_SPARQL_REPOSITORY", ""), policy.graph_uri)
+    if policy.employee_detail_graph_prefix:
+        scope += ("entity-graphs", policy.employee_detail_graph_prefix)
+    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+
+def _employee_columns(compiled, policy):
+    columns = {"count": "integer"}
+    if compiled.group:
+        columns[compiled.group[1:]] = "date" if compiled.group in policy.date_dimensions else "string"
+    return columns
+
+
+def describe_employee_source(query: str, policy: ProjectionPolicy) -> dict[str, Any]:
+    # Compile with a valid placeholder ID to check the contract without reading data.
+    compiled = _compile(query, policy, employee_id="1")
+    columns = _employee_columns(compiled, policy)
+    return {"status": "ok", "parameters": {"employee_id": "employee_id"}, "columns": columns,
+            "effective_limit": compiled.limit, "projection_id": employee_projection_id(policy)}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -406,19 +518,28 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _transport(
-    query: str, *, deadline: float | None = None, anonymous: bool = False,
+    query: str, *, deadline: float | None = None, anonymous: bool = False, explicit_only: bool = False,
+    store_config=None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Read a bounded response from the configured GraphDB repository."""
     base = os.environ.get("MCP_SAFE_SPARQL_URL", "").rstrip("/")
     repo = os.environ.get("MCP_SAFE_SPARQL_REPOSITORY", "")
+    if store_config is not None:
+        base, repo = store_config.base_url, store_config.repository
     if not base or not repo or "/" in repo or "?" in repo or "#" in repo:
         raise SafeQueryError("upstream_unavailable")
     url = f"{base}/repositories/{urllib.parse.quote(repo, safe='')}"
-    body = urllib.parse.urlencode({"query": query}).encode()
+    params = {"query": query}
+    if explicit_only:
+        params["infer"] = "false"
+    body = urllib.parse.urlencode(params).encode()
     headers = {"Accept": "application/sparql-results+json", "Accept-Encoding": "identity",
                "Content-Type": "application/x-www-form-urlencoded; charset=utf-8"}
     user, password = os.environ.get("MCP_SAFE_SPARQL_USERNAME", ""), os.environ.get("MCP_SAFE_SPARQL_PASSWORD", "")
-    if not anonymous and (not user or not password):
+    if store_config is not None:
+        user, password = store_config.username, store_config.password
+        anonymous = not user
+    if not anonymous and (not user or not password) and store_config is None:
         raise SafeQueryError("upstream_unavailable")
     parsed_url = urllib.parse.urlsplit(base)
     if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment:
@@ -475,22 +596,22 @@ def _transport(
         raise SafeQueryError("upstream_unavailable") from exc
 
 
-def execute(query: str, policy: ProjectionPolicy | None, transport=None, *, request_id: str = "") -> dict[str, Any]:
+def execute(
+    query: str, policy: ProjectionPolicy | None, transport=None, *, request_id: str = "",
+    employee_id: str | None = None,
+) -> dict[str, Any]:
     if policy is None:
         raise SafeQueryError("disabled")
     request_id = request_id or uuid.uuid4().hex
     started = time.monotonic()
     try:
-        generated, limit = validate_and_build(query, policy)
+        compiled = _compile(query, policy, employee_id=employee_id)
     except SafeQueryError as exc:
         from common.runtime import profile_event
         profile_event("safe_sparql", started, request_id=request_id, policy_version=policy.version,
                       outcome=exc.status, rows=0, upstream_bytes=0)
         raise
-    parsed = _QUERY.fullmatch(query)
-    assert parsed is not None
-    alias = parsed["alias"].lstrip("?")
-    group = parsed["group"]
+    generated, limit, alias, group = compiled.sparql, compiled.limit, compiled.alias, compiled.group
     if not _slots.acquire(blocking=False):
         from common.runtime import profile_event
         profile_event("safe_sparql", started, request_id=request_id, policy_version=policy.version,
@@ -531,16 +652,24 @@ def execute(query: str, policy: ProjectionPolicy | None, transport=None, *, requ
                     dim_key = group
                     dim = row[group.lstrip("?")]
                     datatype = dim.get("datatype") if isinstance(dim, dict) else None
+                    is_date = employee_id is not None and group in policy.date_dimensions
+                    allowed_datatypes = {None, "http://www.w3.org/2001/XMLSchema#string"}
+                    if is_date:
+                        allowed_datatypes.add("http://www.w3.org/2001/XMLSchema#date")
                     value = dim.get("value") if (isinstance(dim, dict) and dim.get("type") == "literal"
                                                    and not dim.get("xml:lang")
-                                                   and datatype in {None, "http://www.w3.org/2001/XMLSchema#string"}) else None
+                                                   and datatype in allowed_datatypes) else None
                     allowed = (policy.dimension_values or {}).get(dim_key, frozenset())
-                    if not isinstance(value, str) or len(value.encode("utf-8")) > 64 or value not in allowed:
+                    if (not isinstance(value, str) or len(value.encode("utf-8")) > 64 or (not policy.employee_repository and value not in allowed)
+                            or (is_date and not iso_day(value))):
                         raise SafeQueryError("scope_denied")
                     item[dim_key.lstrip("?")] = value
                 output.append(item)
         result = {"status": "ok", "bindings": output, "truncated": truncated, "effective_limit": limit,
                   "snapshot_id": policy.snapshot_id, "entailment": policy.entailment}
+        if employee_id is not None:
+            result["projection_id"] = employee_projection_id(policy)
+            result["columns"] = _employee_columns(compiled, policy)
         if len(json.dumps(result, separators=(",", ":")).encode()) > MAX_AGENT_BYTES:
             from common.runtime import profile_event
             profile_event("safe_sparql", started, request_id=request_id, policy_version=policy.version,

@@ -31,6 +31,7 @@ from ontology_assistant import (
 from ontology import class_statistics, published_context
 from services.analytics.domain import create_store_client
 from services.ontology.dashboard_editor import editor_enabled, handle_dashboard_editor
+from services.ontology.employee_card_editor import enabled as card_editor_enabled, handle_employee_card
 
 app = FastAPI(title="Semantic BI Ontology", docs_url=None, redoc_url=None)
 ONTOLOGY_DIR = Path(os.environ.get("ONTOLOGY_DIR", str(ONTOLOGIES_DIR)))
@@ -128,6 +129,11 @@ async def ontology_api(path: str, request: Request):
         except (ValueError, UnicodeError):
             return _error(400, "Некорректные параметры профиля")
         action = route.removeprefix("/api/dashboard-classifications/")
+        if action.startswith("employee-card-"):
+            if not card_editor_enabled():
+                return _error(404, "Управление карточками сотрудников отключено")
+            return await run_in_threadpool(handle_employee_card, action.removeprefix("employee-card-"), actor,
+                                           payload, ONTOLOGY_DIR)
         return await run_in_threadpool(handle_dashboard_editor, action, actor, payload, ONTOLOGY_DIR)
     if request.method in {"POST", "PUT", "DELETE"} and route != "/api/ontologies/class-statistics":
         denied = _check_admin(request)
@@ -141,7 +147,8 @@ async def ontology_api(path: str, request: Request):
             if route == "/api/ontologies":
                 list_quarantine(ONTOLOGY_DIR)
                 return {"ontologies": list_ontologies(ONTOLOGY_DIR), "admin_enabled": bool(os.environ.get("ONTOLOGY_ADMIN_TOKEN")),
-                        "dashboard_releases_enabled": editor_enabled()}
+                        "dashboard_releases_enabled": editor_enabled(),
+                        "employee_card_releases_enabled": editor_enabled() and card_editor_enabled()}
             if route == "/api/ontologies/quarantine":
                 return {"items": list_quarantine(ONTOLOGY_DIR)}
             if route == "/api/ontology-assistant/version":

@@ -38,6 +38,81 @@ def policy() -> ProjectionPolicy:
 
 
 class SafeSparqlTests(unittest.TestCase):
+    def test_response_recipe_is_relevant_and_its_template_is_valid(self):
+        import agent_service
+        from mcp.employee_card_response import describe_response_query
+        with patch.dict(os.environ, {"GRAPH_PREFIX": "urn:fixture:current:"}):
+            self.assertEqual(agent_service._employee_response_recipe_context("Сколько сделок?"), "")
+            content = agent_service._employee_response_recipe_context("Теперь покажи шаблон", [
+                {"role": "user", "content": "Нужна средняя реакция по лидам Шульгина"}])
+            query = content[content.index("PREFIX b24:"):].replace("__LAST_NAME__", "Шульгин")
+            metadata = describe_response_query(query, "42")
+            self.assertEqual(metadata["employee_identity"], {"last_name": "Шульгин"})
+            self.assertEqual(metadata["parameters"], {"date_from": "dateTime", "date_to": "dateTime"})
+
+    def test_agent_has_full_response_recipe_when_select_is_unavailable(self):
+        from fastapi.testclient import TestClient
+        import agent_service
+        observed = []
+        def fake_model(messages, **kwargs):
+            observed.extend(messages)
+            return {"choices": [{"message": {"content": "Шаблон подготовлен, выполнение не запускалось."}}]}
+        with patch.dict(os.environ, {"AGENT_ALLOW_SPARQL": "0", "AGENT_DEBUG": "0", "AUTH_ENABLED": "0",
+                "GRAPH_PREFIX": "urn:fixture:current:", "MCP_SAFE_SPARQL_SYNTHETIC_REPOSITORY": "0"}), \
+                patch.object(agent_service, "_mcp_tools_list", return_value=[{"name": "list_queries"}]), \
+                patch.object(agent_service, "_mcp_tool_call") as mcp, \
+                patch.object(agent_service, "_polza_chat", side_effect=fake_model):
+            response = TestClient(agent_service.app).post("/api/agent", json={"message":
+                "Составь параметризованный SPARQL-шаблон среднего времени реакции по лидам Шульгина, используя проверяемый шаблон."})
+        self.assertEqual(response.status_code, 200, response.text)
+        context = "\n".join(item["content"] for item in observed if item["role"] == "system")
+        self.assertIn("AVG(?response_value)", context)
+        self.assertIn("{{date_from}}^^xsd:dateTime", context)
+        self.assertIn("unanswered_count", context)
+        self.assertIn("urn:fixture:current:lead:", context)
+        self.assertIn("не является именованным запросом", context)
+        self.assertNotIn("__LEAD_PREFIX__", context)
+        mcp.assert_not_called()
+
+    def test_card_repository_transport_uses_rdf_endpoint_and_optional_rdf_credentials(self):
+        import io
+        from common.rdf_transport import rdf_store_config
+        from mcp.safe_sparql import _transport
+        config = rdf_store_config({"RDF_URL": "http://rdf-fixture:7200", "GRAPHDB_REPOSITORY": "crm"})
+        with patch.dict(os.environ, {"MCP_SAFE_SPARQL_URL": "http://other-fixture",
+                "MCP_SAFE_SPARQL_REPOSITORY": "wrong", "MCP_SAFE_SPARQL_USERNAME": "wrong",
+                "MCP_SAFE_SPARQL_PASSWORD": "wrong"}), patch("urllib.request.build_opener") as opener:
+            for username in ("", "rdf-user"):
+                from dataclasses import replace
+                response = io.BytesIO(b'{"results":{"bindings":[]}}')
+                response.headers = {"Content-Type": "application/sparql-results+json"}
+                opener.return_value.open.return_value = response
+                _transport("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1", explicit_only=True,
+                           store_config=replace(config, username=username, password="rdf-password" if username else ""))
+                request = opener.return_value.open.call_args.args[0]
+                self.assertEqual(request.full_url, "http://rdf-fixture:7200/repositories/crm")
+                if username:
+                    import base64
+                    credentials = base64.b64decode(request.get_header("Authorization").split()[1]).decode()
+                    self.assertEqual(credentials, "rdf-user:rdf-password")
+                else:
+                    self.assertIsNone(request.get_header("Authorization"))
+
+    def test_explicit_detail_transport_disables_inference(self):
+        import io
+        from urllib.parse import parse_qs
+        from mcp.safe_sparql import _transport
+        response = io.BytesIO(b'{"results":{"bindings":[]}}')
+        response.headers = {"Content-Type": "application/sparql-results+json"}
+        with patch.dict(os.environ, {"MCP_SAFE_SPARQL_URL": "http://fixture",
+                "MCP_SAFE_SPARQL_REPOSITORY": "cards", "MCP_SAFE_SPARQL_USERNAME": "fixture",
+                "MCP_SAFE_SPARQL_PASSWORD": "fixture"}), \
+                patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.return_value = response
+            self.assertEqual(_transport("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1", explicit_only=True)[0], [])
+            body = parse_qs(opener.return_value.open.call_args.args[0].data.decode())
+            self.assertEqual(body["infer"], ["false"])
+
     def test_builds_new_query_with_server_dataset_and_ceiling(self):
         generated, limit = validate_and_build(QUERY, policy())
         self.assertIn("FROM <urn:synthetic:projection>", generated)

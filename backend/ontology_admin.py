@@ -18,11 +18,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from rdflib import Graph, Literal, OWL, URIRef
+from rdflib import Graph, Literal, OWL, RDF, URIRef
 from rdflib.compare import isomorphic, to_canonical_graph
 from rdflib.namespace import XSD
 
 from common.dashboard_releases import DASHBOARD_CLASS_PREFIX, DASHBOARD_SLUG_PREFIX
+from common.employee_card_sources import CARD_NAMESPACE
 
 MAX_TTL_BYTES = 256 * 1024
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -478,6 +479,8 @@ def read_ontology(directory: Path, slug: str) -> tuple[str, str]:
 
 
 def _guard_dashboard_publication(slug: str, graph: Graph) -> None:
+    if any(graph.subjects(RDF.type, URIRef(CARD_NAMESPACE + "EmployeeCard"))):
+        raise OntologyError(409, "Карточка сотрудника активируется через панель выпуска карточки")
     if slug.startswith(DASHBOARD_SLUG_PREFIX) or any(
             str(subject).startswith(DASHBOARD_CLASS_PREFIX) for subject in graph.subjects()):
         raise OntologyError(409, "Эта онтология активируется через профиль дашборда")

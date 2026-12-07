@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { ClassStatistics } from './ClassStatistics';
 import { DashboardReleasePanel } from './DashboardReleasePanel';
+import { EmployeeCardReleasePanel } from './EmployeeCardReleasePanel';
 import { ontologyApi, ontologyPath, type AssistantConfig, type DeletionPreview, type OntologyFile, type Quarantined } from './ontologyApi';
 import { OntologyAssistant } from './OntologyAssistant';
 import { OntologyDeleteDialog } from './OntologyDeleteDialog';
@@ -74,6 +75,7 @@ export function OntologyPage() {
   const [config, setConfig] = useState<AssistantConfig>();
   const [configUnavailable, setConfigUnavailable] = useState(false);
   const [dashboardReleases, setDashboardReleases] = useState(false);
+  const [employeeCardReleases, setEmployeeCardReleases] = useState(false);
   const [notice, setNotice] = useState<{ message: string; error: boolean }>();
   const [busy, setBusy] = useState(false);
   const [deletion, setDeletion] = useState<{ slug: string; preview: DeletionPreview }>();
@@ -84,15 +86,19 @@ export function OntologyPage() {
   const fileSha = slug === editor.file?.slug ? editor.file.sha : null;
   const dirty = isDirty(editor);
   const dashboardSource = slug.startsWith('dashboard-');
+  const employeeCardSource = slug.startsWith('dashboard-employee-');
+  const releaseEnabled = employeeCardSource ? employeeCardReleases : dashboardReleases;
   const meta = slug && slug !== editor.file?.slug && !editor.imported
     ? `${slug}.ttl · граф urn:bitrix24:ontology:${slug} · новый файл` : editor.meta;
   const feedback = (message: string, error = false) => setNotice({ message, error });
 
   async function refreshList(auth: string, signal: AbortSignal) {
-    const listing = await ontologyApi<{ admin_enabled?: boolean; dashboard_releases_enabled?: boolean; ontologies: typeof files }>('/api/ontologies', auth, signal);
+    const listing = await ontologyApi<{ admin_enabled?: boolean; dashboard_releases_enabled?: boolean;
+      employee_card_releases_enabled?: boolean; ontologies: typeof files }>('/api/ontologies', auth, signal);
     if (signal.aborted) return;
     setFiles(listing.ontologies);
     setDashboardReleases(!!listing.dashboard_releases_enabled);
+    setEmployeeCardReleases(!!listing.employee_card_releases_enabled);
     const removed = await ontologyApi<{ items?: Quarantined[] }>('/api/ontologies/quarantine', auth, signal);
     if (signal.aborted) return;
     setQuarantine(removed.items ?? []);
@@ -268,23 +274,24 @@ export function OntologyPage() {
               <div className="header-actions ontology-actions">
                 <button id="validate" className="secondary-button" type="button" disabled={busy} onClick={() => validate()}>Проверить</button>
                 <button id="save" className="secondary-button" type="button" disabled={busy} onClick={() => save(false)}>Сохранить</button>
-                {dashboardSource ? dashboardReleases &&
-                  <a className="secondary-button" href="#dashboard-release-title">Перейти к выпуску дашборда</a> : <>
+                {dashboardSource ? releaseEnabled &&
+                  <a className="secondary-button" href="#dashboard-release-title">{employeeCardSource ? 'Перейти к выпуску карточки' : 'Перейти к выпуску дашборда'}</a> : <>
                   <button id="publish" className="secondary-button" type="button" disabled={busy} onClick={publish}>Опубликовать сохранённую версию</button>
                   <button id="rollback" className="secondary-button" type="button" disabled={busy} onClick={rollback}>Откатить публикацию</button>
                 </>}
                 <button id="delete-ontology" className="secondary-button" type="button" disabled={busy} onClick={previewDelete}>Удалить в карантин</button>
               </div>
               <p id="publish-status" className="panel-subtitle">{dashboardSource ?
-                !dashboardReleases ? 'Управление выпусками дашборда отключено настройкой сервера.' :
+                !releaseEnabled ? 'Управление выпусками отключено настройкой сервера.' :
                   dirty || !fileSha ? 'Сохраните файл перед предпросмотром выпуска.' :
                     'Сохранённая ревизия доступна для предпросмотра. Текущий выпуск показан в истории.' :
                 editor.publication}</p>
             </div>
           </div>
         </section>
-        {dashboardReleases && <DashboardReleasePanel key={`${slug}:${fileSha}`} slug={slug}
-          sourceSha={fileSha} dirty={dirty}/>}
+        {employeeCardSource ? employeeCardReleases && <EmployeeCardReleasePanel key={`${slug}:${fileSha}`}
+          slug={slug} sourceSha={fileSha} dirty={dirty}/> : dashboardReleases &&
+          <DashboardReleasePanel key={`${slug}:${fileSha}`} slug={slug} sourceSha={fileSha} dirty={dirty}/>}
         <ClassStatistics token={token} signal={() => lifetime.current.signal}/>
       </div>
       <OntologyAssistant token={token} context={{ slug, text: editor.text, fileSha }} config={config}

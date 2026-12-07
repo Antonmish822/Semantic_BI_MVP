@@ -6,6 +6,7 @@ import { formatDate, formatNumber } from './DealsDetails';
 import { formatDuration, TrendChart } from './TrendChart';
 import { useApiRequest, type RequestState } from './useApiRequest';
 import { loadRoleProfile } from './dashboardSchema';
+import { EmployeeCard } from './EmployeeCard';
 
 type Employee = { id: string; name?: string };
 type Activity = {
@@ -59,14 +60,16 @@ export function EmployeesPage() {
   const [activityRevision, setActivityRevision] = useState(0);
   const [summaryRevision, setSummaryRevision] = useState(0);
   const [activityCount, setActivityCount] = useState(10);
+  const [openEmployee, setOpenEmployee] = useState<string>();
   const [revision, refresh] = useRefreshRevision('Сотрудники — Semantic BI');
-  const schema = useApiRequest('employees', loadEmployeesSchema);
-  const ready = schema.status === 'success';
+  const schema = useApiRequest('employees', loadEmployeesSchema, revision);
+  const ready = schema.status !== 'error' && !!schema.data;
   const generation = schema.data?.generation;
+  const cardsEnabled = schema.data?.employeeCards === true;
   const labels = schema.data?.labels;
   const portfolioParams = new URLSearchParams({ project });
-  if (generation) portfolioParams.set('generation', generation);
-  const portfolio = useApiRequest(ready ? `${generation ? '/api/employee-portfolio' : '/api/pulse'}?${portfolioParams}` : null,
+  if (generation || cardsEnabled) portfolioParams.set('generation', generation ?? '0');
+  const portfolio = useApiRequest(ready ? `${generation || cardsEnabled ? '/api/employee-portfolio' : '/api/pulse'}?${portfolioParams}` : null,
     loadPortfolio, revision);
   const [activityEmployee, setActivityEmployee] = useState('all');
   const [chartEmployee, setChartEmployee] = useState('all');
@@ -107,6 +110,8 @@ export function EmployeesPage() {
 
   const offline = portfolio.status === 'error' || schema.status === 'error';
   const entries = portfolio.data?.employees ?? [];
+  const currentCard = portfolio.status !== 'error' && openEmployee &&
+    entries.some((item) => item.card_available && tail(item.uri) === openEmployee);
   const activityRows = activities.data?.activities ?? [];
   const activityReady = activities.status === 'success' && (activityEmployee === 'all' ||
     activities.data.employees?.some(({ id }) => id === activityEmployee));
@@ -187,7 +192,12 @@ export function EmployeesPage() {
             <table id="employee-table" hidden={!entries.length}>
               <thead><tr><th>Сотрудник</th><th className="number">{labels ? 'Сделки в портфеле' : 'Сделки P'}</th><th className="number">Активности · 24 ч</th><th className="number">7 дн.</th><th className="number">30 дн.</th><th className="number">Сделки без активности · 7 дн.</th></tr></thead>
               <tbody id="employee-rows">{entries.map((item, index) => <tr key={item.uri ?? index}>
-                <td className="employee-name">{item.name || 'Сотрудник не указан'}<span className="employee-uri">{tail(item.uri)}</span></td>
+                <td className="employee-name">{item.name || 'Сотрудник не указан'}<span className="employee-uri">{tail(item.uri)}</span>
+                  {cardsEnabled && item.card_available && /^[1-9][0-9]{0,18}$/.test(tail(item.uri)) &&
+                    <button className="secondary-button" type="button" aria-expanded={openEmployee === tail(item.uri)}
+                      aria-label={`Открыть карточку · ${item.name || tail(item.uri)}`}
+                      onClick={() => setOpenEmployee(tail(item.uri))}>Открыть карточку</button>}
+                </td>
                 {(['active_deals', 'activities_24h', 'activities_7d', 'activities_30d', 'inactive_deals_7d'] as const).map((field) =>
                   <td key={field} className="number">{formatNumber(item[field])}</td>)}
               </tr>)}</tbody>
@@ -197,6 +207,11 @@ export function EmployeesPage() {
             {labels ? 'Нет сотрудников с портфелями по выбранным классам.' : 'Нет сотрудников с активными сделками P.'}
           </div>
         </section>
+        {cardsEnabled && !summaries && currentCard && <EmployeeCard key={openEmployee} employeeId={openEmployee}
+          close={() => {
+            setOpenEmployee(undefined);
+            document.querySelector<HTMLButtonElement>('#employee-table button[aria-expanded="true"]')?.focus();
+          }}/>}
       </div>
     </div>
     <section id="summaries-tab-panel" className="tab-content page-blocks" aria-labelledby="summaries-tab" hidden={!summaries}>

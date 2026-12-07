@@ -2,6 +2,7 @@
 """AI agent microservice for Semantic BI (Polza.ai + MCP)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -24,6 +25,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from common.employee_card_sources import (
+    SECRET_HEADER, SOURCE_METHODS, SOURCE_DISABLED_MESSAGES, configured_secret, valid_employee_id, valid_fingerprint,
+)
 from common.paths import PROJECT_DIR
 from mcp.safe_sparql import SYNTHETIC_MODE, synthetic_repository_enabled, validate_synthetic_result
 from query_library import QueryLibraryError, delete_published_query, list_published_queries, publish_query
@@ -175,6 +179,7 @@ def _mcp_request(
     call: int = 0,
     tool_name: str | None = None,
     model_step: int | None = None,
+    employee_card_secret: str = "",
 ) -> dict[str, object]:
     started = time.monotonic()
     method = payload["method"]
@@ -203,9 +208,13 @@ def _mcp_request(
             "X-MCP-Call": str(call),
         }
         mcp_token = (os.environ.get("AGENT_MCP_AUTH_TOKEN") or os.environ.get("MCP_AUTH_TOKEN", "")).strip()
-        if mcp_token:
+        if mcp_token and not employee_card_secret:
             mcp_headers["Authorization"] = f"Bearer {mcp_token}"
         request = UrlRequest(url, data=body, headers=mcp_headers, method="POST")
+        if employee_card_secret:
+            request.add_unredirected_header(SECRET_HEADER, employee_card_secret)
+            if mcp_token:
+                request.add_unredirected_header("Authorization", f"Bearer {mcp_token}")
         with urlopen(request, timeout=timeout) as response:
             timing["http_status"] = response.status
             raw = response.read()
@@ -589,16 +598,62 @@ def _agent_system_prompt(catalog: list[dict[str, object]], *, synthetic: bool = 
 
 
 def _load_sparql_skill() -> str:
-    """Load the project skill that guides arbitrary GraphDB SELECT authoring."""
+    """Load query authoring guidance and the checked response metric recipe."""
     try:
-        return SPARQL_SKILL_PATH.read_text(encoding="utf-8").strip()
+        skill = SPARQL_SKILL_PATH.read_text(encoding="utf-8").strip()
     except OSError:
-        return (
+        skill = (
             "Для нового SPARQL сначала проверь list_queries и вызови explain_schema. "
             "Подтверди графы и размещение OWL RL-инференса по актуальной схеме/конфигурации; "
             "не угадывай URI, связи или default graph. Ограничь entity-графы опубликованным "
             "data_graph_prefix и поставь LIMIT не выше max_rows MCP."
         )
+    return skill
+
+
+def _employee_response_recipe_context(message: str, history=None) -> str:
+    """Provide authoring metadata independently of live SELECT availability."""
+    previous = [entry.get("content", "") for entry in (history or [])[-4:] if entry.get("role") == "user"]
+    text = " ".join([message, *previous]).casefold()
+    if not any(marker in text for marker in ("реакц", "response_minutes", "employee-lead-response", "first reaction")):
+        return ""
+    try:
+        recipe = (PROJECT_DIR / "backend/resources/employee-lead-response.rq").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    from common.rdf_transport import rdf_store_config
+    from rdflib import Literal
+    try:
+        prefix = rdf_store_config().graph_prefix
+        if not re.fullmatch(r"(?:urn:[^<>\s\"{}]+|https?://[^<>\s\"{}]+):", prefix):
+            raise ValueError
+    except (ValueError, TypeError):
+        return "Рецепт средней реакции доступен, но для его подготовки нужно уточнить GRAPH_PREFIX проекта."
+    selector = ("GRAPH ?employee_graph { ?employee b24:lastName \"__LAST_NAME__\" . } "
+                f"FILTER(STRSTARTS(STR(?employee_graph), {Literal(prefix + 'user:').n3()}))")
+    recipe = (recipe.replace("__LEAD_PREFIX__", Literal(prefix + "lead:").n3())
+              .replace("__ACTIVITY_PREFIX__", Literal(prefix + "activity:").n3())
+              .replace("__EMPLOYEE_SELECTOR__", selector))
+    return (
+        "Рецепт подготовки опубликованного источника карточки средней первой реакции. "
+        "Это статический рецепт приложения; он не является именованным запросом из list_queries. "
+        "Его отсутствие в каталоге не мешает подготовить текст SPARQL. Полный текст рецепта приведён ниже, "
+        "не проси пользователя прислать его и не подменяй его lead_response_cohort. "
+        "Если пользователь просит составить или показать шаблон, верни SPARQL обычным текстом без выполнения. "
+        "Подготовка этого кода разрешена и при недоступном sparql_select; она не означает чтение CRM. "
+        "Не утверждай, что запрос выполнен или сотрудник однозначно найден без фактической проверки. "
+        "Замени __LAST_NAME__ только фамилией, указанной пользователем; при необходимости добавь b24:firstName "
+        "в employee GRAPH или используй подтверждённый URI через VALUES ?employee. Для черновика фамилия "
+        "может остаться условием; однозначность будет проверена перед выпуском карточки. "
+        "Сохрани остальные переменные, структуру вложенных запросов и агрегаты. "
+        "{{date_from}} и {{date_to}} — параметры дат с timezone; конец периода не включён. "
+        "Не заменяй период конкретными датами, когда нужен шаблон для каталога. "
+        "Первая реакция определяется по bindingLead, длительность — календарные минуты. "
+        "При запросе фактических значений соблюдай обычные проверки и доступность MCP; не выдумывай данные.\n"
+        + recipe
+    )
+
+
 
 
 def _read_named_query_catalog(result: dict[str, object]) -> list[dict[str, object]]:
@@ -946,6 +1001,90 @@ def published_query_list():
                 "admin_enabled": bool(os.environ.get("ONTOLOGY_ADMIN_TOKEN"))}
     except QueryLibraryError as exc:
         return JSONResponse({"error": str(exc)}, status_code=exc.status)
+
+
+@app.post("/internal/employee-cards/queries/{query_id}/{action}", include_in_schema=False)
+async def employee_card_source(request: FastAPIRequest, query_id: str, action: str):
+    secret = configured_secret("EMPLOYEE_CARD_INTERNAL_SECRET")
+    mcp_secret = configured_secret("EMPLOYEE_CARD_MCP_SECRET")
+    if not secret or not mcp_secret or secret == mcp_secret:
+        return JSONResponse({"status": "disabled", "reason": "card_secrets_invalid"}, status_code=503)
+    if not hmac.compare_digest(secret.encode(), request.headers.get(SECRET_HEADER, "").encode()):
+        return JSONResponse({"status": "forbidden"}, status_code=403)
+    if action not in SOURCE_METHODS or not re.fullmatch(r"[a-f0-9]{32}", query_id):
+        return JSONResponse({"status": "source_not_found"}, status_code=404)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 1024:
+            return JSONResponse({"status": "invalid_request"}, status_code=422)
+        raw.extend(chunk)
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError):
+        return JSONResponse({"status": "invalid_request"}, status_code=422)
+    execute = action == "execute"
+    expected_keys = {"revision", "employee_id"} if execute else set()
+    optional_keys = {"projection_id", "parameters"} if execute else {"employee_id"}
+    if not isinstance(payload, dict) or not expected_keys <= payload.keys() <= expected_keys | optional_keys:
+        return JSONResponse({"status": "invalid_request"}, status_code=422)
+    if execute and (not valid_employee_id(payload["employee_id"]) or not valid_fingerprint(payload["revision"])
+                    or ("projection_id" in payload and not valid_fingerprint(payload["projection_id"]))):
+        return JSONResponse({"status": "invalid_request"}, status_code=422)
+    if not execute and "employee_id" in payload and not valid_employee_id(payload["employee_id"]):
+        return JSONResponse({"status": "invalid_request"}, status_code=422)
+    if "parameters" in payload and (not isinstance(payload["parameters"], dict)
+            or set(payload["parameters"]) != {"date_from", "date_to"}
+            or any(not isinstance(value, str) or len(value) > 64 for value in payload["parameters"].values())):
+        return JSONResponse({"status": "invalid_request"}, status_code=422)
+    return await run_in_threadpool(_employee_card_source_result, query_id, action, payload, mcp_secret)
+
+
+def _employee_card_source_result(query_id: str, action: str, payload: dict[str, str], mcp_secret: str):
+    try:
+        entries = list_published_queries(_published_query_dir())
+    except (QueryLibraryError, OSError):
+        return JSONResponse({"status": "catalog_unavailable"}, status_code=503)
+    entry = next((entry for entry in entries if entry.get("id") == query_id), None)
+    if entry is None:
+        return JSONResponse({"status": "source_not_found"}, status_code=404)
+    query = entry.get("query")
+    if not isinstance(query, str):
+        return JSONResponse({"status": "catalog_unavailable"}, status_code=503)
+    revision = hashlib.sha256(query.encode("utf-8")).hexdigest()
+    params = {"query": query}
+    if "employee_id" in payload:
+        params["employee_id"] = payload["employee_id"]
+    if action == "execute":
+        if payload["revision"] != revision:
+            return JSONResponse({"status": "source_revision_conflict"}, status_code=409)
+        params["employee_id"] = payload["employee_id"]
+        if "projection_id" in payload:
+            params["projection_id"] = payload["projection_id"]
+        if "parameters" in payload:
+            params["parameters"] = payload["parameters"]
+    try:
+        request_id = uuid.uuid4().hex
+        response = _mcp_request({"jsonrpc": "2.0", "id": request_id, "method": SOURCE_METHODS[action], "params": params},
+                                request_id=request_id, employee_card_secret=mcp_secret)
+        result = response.get("result") if isinstance(response, dict) else None
+    except (OSError, ValueError):
+        result = None
+    status = result.get("status") if isinstance(result, dict) else None
+    if status == "ok":
+        if action == "prepare":
+            result = {**result, "id": query_id, "title": entry.get("title"), "revision": revision}
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    if status in ("invalid_query", "unsupported_query", "invalid_employee_template", "invalid_employee_id", "invalid_period", "scope_denied"):
+        return JSONResponse({"status": status}, status_code=422)
+    if status in ("disabled", "rate_limited"):
+        reason = result.get("reason") if isinstance(result, dict) else None
+        extra = {"reason": reason} if isinstance(reason, str) and reason in SOURCE_DISABLED_MESSAGES else {}
+        return JSONResponse({"status": status, **extra}, status_code=503)
+    if status == "timeout":
+        return JSONResponse({"status": status}, status_code=504)
+    if status == "projection_conflict":
+        return JSONResponse({"status": status}, status_code=409)
+    return JSONResponse({"status": "source_unavailable"}, status_code=502)
 
 
 @app.post("/api/published-queries")
@@ -1330,6 +1469,10 @@ def _run_agent(raw: bytes, request_id: str, authenticated_user: str = "anonymous
                 "content": skill_content,
             })
             context_components["skill"] = len(skill_content.encode("utf-8"))
+        recipe_content = _employee_response_recipe_context(message, history)
+        if recipe_content:
+            messages.append({"role": "system", "content": recipe_content})
+            context_components["skill"] += len(recipe_content.encode("utf-8"))
         messages.append({"role": "system", "content": turn_tools})
         messages.append({"role": "user", "content": message})
         context_components["tools"] = len(turn_tools.encode("utf-8"))

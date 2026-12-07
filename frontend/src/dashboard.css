@@ -487,3 +487,15 @@
 @media (prefers-reduced-motion: reduce) {
   .react-web .agent-progress-indicator { animation: none; }
 }
+.react-web .employee-card-block { border-top: 1px solid var(--line); padding-block: 0.75rem; }
+.react-web .employee-card-number { font-size: 1.8rem; }
+.react-web .employee-card-chart { display: block; width: min(100%, 710px); }
+.react-web .employee-card-bars { padding: 0; list-style: none; }
+.react-web .employee-card-bars li {
+  display: grid;
+  grid-template-columns: minmax(5rem, 1fr) minmax(4rem, 2fr) auto;
+  align-items: center;
+  gap: 0.65rem;
+  margin-block: 0.35rem;
+}
+.react-web .employee-card-bars meter { width: 100%; }
