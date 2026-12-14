@@ -303,6 +303,8 @@ cls:ActiveUsers a owl:Class ;
 
 Числовая средняя реакция на лиды с параметризованным периодом описана в [отдельном примере](EMPLOYEE_CARD_RESPONSE.md). Период может быть относительным `lastDays` или точным `start/end`. Готовые SPARQL и TTL приложены к инструкции.
 
+Формальные ограничения для построчных, агрегатных и response-источников приведены в [контракте SPARQL для карточек сотрудников](EMPLOYEE_CARD_SPARQL.md). Предпросмотр применяет один из этих контрактов к версии запроса по ID из TTL.
+
 `EMPLOYEE_CARD_INTERNAL_SECRET` авторизует Ontology и Analytics в Agent Service, а `EMPLOYEE_CARD_MCP_SECRET` авторизует Agent Service в закрытом API MCP. Задайте два разных случайных значения длиной 32–256 символов из букв ASCII, цифр и `._~-`. Для чтения карточек нужен также отдельный `EMPLOYEE_CARD_VIEW_SECRET` и подтверждённая сессия.
 
 **Карточки работают без policy JSON.** Источник использует обычное RDF-подключение дашборда: `RDF_BACKEND=graphdb`, `RDF_URL` (в Compose берётся из `RDF_URL_DOCKER`), `GRAPHDB_REPOSITORY`, `GRAPH_PREFIX` и, если требуется хранилищем, `RDF_USERNAME`/`RDF_PASSWORD`. При анонимном GraphDB отдельные credentials не нужны. `MCP_SAFE_SPARQL_POLICY_JSON`, отдельный repository проекции и `EMPLOYEE_CARD_VIEW_PROJECTION_ID` заполнять не требуется. Значения `MCP_SAFE_SPARQL_SYNTHETIC_REPOSITORY` и `MCP_ENABLE_SAFE_SPARQL` не отключают закрытые источники карточек; эти флаги продолжают управлять публичным инструментом агента.
