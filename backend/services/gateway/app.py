@@ -77,8 +77,13 @@ def _public_path(path: str) -> bool:
     return path in {"/health", "/ready", "/auth/status", "/auth/login", "/auth/callback", "/auth/logout", "/styles.css"} or path.startswith("/vendor/")
 
 
+def _email_access_enabled() -> bool:
+    return os.environ.get("AUTH_EMAIL_ACCESS_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _auth_enabled() -> bool:
-    return os.environ.get("AUTH_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+    return any(os.environ.get(key, "0").strip().lower() in {"1", "true", "yes", "on"}
+               for key in ("AUTH_ENABLED", "AUTH_EMAIL_ACCESS_ENABLED"))
 
 
 def _canonical_auth_login(request: Request) -> Response | None:
@@ -99,35 +104,47 @@ def _canonical_auth_login(request: Request) -> Response | None:
     return RedirectResponse(target, status_code=302, headers={"Cache-Control": "no-store"})
 
 
-async def _session(request: Request) -> tuple[int, str | None]:
-    secret = os.environ.get("AUTH_INTERNAL_SECRET", "")
+async def _session(request: Request, *, admin: bool = False) -> tuple[int, str | None]:
+    secret = os.environ.get("AUTH_INTERNAL_SECRET", "").strip()
     if not secret:
         return 503, None
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
-            response = await client.get(_service_url("auth") + "/internal/session",
+            response = await client.get(_service_url("auth") + ("/internal/admin" if admin else "/internal/session"),
                                         headers={"X-Gateway-Secret": secret,
                                                  "Cookie": request.headers.get("cookie", "")})
         if response.status_code == 401:
             return 401, None
+        if admin and response.status_code == 403:
+            return (503 if response.json().get("detail") == "Forbidden" else 403), None
+        if admin and response.status_code == 200:
+            return (200, "admin") if response.json().get("role") == "admin" else (403, None)
         if response.status_code != 200:
             return 503, None
         user_id = response.json().get("user_id")
         return (200, user_id) if isinstance(user_id, str) and user_id else (503, None)
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
         return 503, None
 
 
 async def _proxy(name: str, request: Request, user_id: str | None = None) -> Response:
-    target = _service_url(name) + request.url.path
-    if request.url.query:
-        target += "?" + request.url.query
+    path = request.scope["path"]
+    if name == "auth" and path.startswith("/api/admin/users/"):
+        path = "/api/admin/users/" + quote(path.removeprefix("/api/admin/users/"), safe="")
+    target = _service_url(name) + path
+    query = request.scope.get("query_string", b"").decode("ascii")
+    if query:
+        target += "?" + query
     headers = {}
     for key in ("accept", "content-type", "x-request-id"):
         if request.headers.get(key):
             headers[key] = request.headers[key]
     if name == "auth" and request.headers.get("cookie"):
         headers["cookie"] = request.headers["cookie"]
+    if name == "auth" and request.scope["path"].startswith("/api/admin/users"):
+        headers["x-gateway-secret"] = os.environ.get("AUTH_INTERNAL_SECRET", "").strip()
+        if "origin" in request.headers:
+            headers["origin"] = request.headers["origin"]
     if name in {"ontology", "agent"}:
         for key in ("authorization", "origin"):
             if request.headers.get(key):
@@ -177,6 +194,8 @@ async def _proxy(name: str, request: Request, user_id: str | None = None) -> Res
             response.raw_headers.append((b"set-cookie", cookie.encode("latin-1")))
         return response
     except httpx.TimeoutException:
+        if name == "auth":
+            return JSONResponse({"error": "Auth service unavailable"}, status_code=503, headers={"X-Request-ID": request_id})
         return JSONResponse({"error": "Внутренний сервис не ответил вовремя"}, status_code=504, headers={"X-Request-ID": request_id})
     except httpx.HTTPError:
         return JSONResponse({"error": "Внутренний сервис недоступен"}, status_code=503, headers={"X-Request-ID": request_id})
@@ -216,8 +235,26 @@ async def ready():
 async def dispatch(path: str, request: Request):
     route_path = "/" + path if path else "/"
     request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
-    if route_path == "/internal/session":
+    if route_path.startswith("/internal/"):
         return JSONResponse({"error": "Not found"}, status_code=404)
+    if route_path == "/api/admin/users" or route_path.startswith("/api/admin/users/"):
+        valid = ((route_path == "/api/admin/users" and request.method in {"GET", "POST"})
+                 or (route_path.startswith("/api/admin/users/") and bool(route_path.removeprefix("/api/admin/users/"))
+                     and request.method in {"PATCH", "DELETE"}))
+        if not valid:
+            return Response("Not found", status_code=404)
+        return await _proxy("auth", request)
+    if route_path == "/admin" and request.method == "GET":
+        if not _email_access_enabled():
+            return JSONResponse({"error": "Administrator access required"}, status_code=403)
+        status, _ = await _session(request, admin=True)
+        if status == 401:
+            return RedirectResponse("/auth/login?next=/admin", status_code=302, headers={"Cache-Control": "no-store"})
+        if status != 200:
+            return JSONResponse({"error": {401: "Unauthenticated", 403: "Administrator access required"}.get(
+                status, "Auth service unavailable")}, status_code=status)
+        return FileResponse(STATIC / "react" / "index.html", media_type="text/html; charset=utf-8",
+                            headers={"X-Request-ID": request_id, "Cache-Control": "no-store"})
     user_id = None
     if _auth_enabled() and not _public_path(route_path):
         status, user_id = await _session(request)

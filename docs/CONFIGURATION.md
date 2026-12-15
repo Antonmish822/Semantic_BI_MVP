@@ -5,7 +5,7 @@
 ## Как приложение читает конфигурацию
 
 - Локальный Dashboard, Agent и MCP читают `.env` из корня репозитория. Для отдельного файла задайте абсолютный путь в `CRM_MONITOR_ENV_FILE`.
-- Docker Compose передаёт указанный `CRM_MONITOR_ENV_FILE` как `env_file` сервисам приложения. Чтобы Compose также использовал параметры подстановки (порты, Docker-сеть, `RDF_URL_DOCKER`) из отдельного файла, запускайте `docker compose --env-file .env.ai-agent ...` и задавайте `CRM_MONITOR_ENV_FILE=.env.ai-agent`.
+- Docker Compose передаёт указанный `CRM_MONITOR_ENV_FILE` как `env_file` сервисам приложения. Чтобы Compose также использовал параметры подстановки (порты, Docker-сеть, `RDF_URL_DOCKER`) из отдельного файла, запускайте `docker compose --env-file .env.ai-agent ...` и задавайте `CRM_MONITOR_ENV_FILE=.env.ai-agent`. Параметр `--env-file` сам по себе не меняет `env_file` сервисов. Переменные текущей оболочки имеют приоритет при подстановке Compose.
 - Compose принудительно задаёт внутренние адреса и bind-host контейнеров. Значения `DASHBOARD_HOST`, `DASHBOARD_PORT`, `MCP_HOST`, `AGENT_HOST` и соответствующих внутренних портов используются при локальном запуске. По умолчанию на хост опубликован только Gateway; loopback-порты Agent и MCP включаются дополнительным файлом `compose.debug.yaml`.
 - Общий каталог запросов хранится отдельно от кода в named volume `published_queries` (`/app/published_queries` в Compose); он сохраняется при пересборке и пересоздании контейнера. В локальном запуске по умолчанию используется `published_queries/` в корне репозитория.
 - `.env.example` содержит примерные адреса и имя репозитория. Значение `GRAPHDB_REPOSITORY` для dashboard и `MCP_SAFE_SPARQL_REPOSITORY` для безопасного SELECT — отдельные настройки и не переключают друг друга.
@@ -424,22 +424,47 @@ Synthetic mode требует `MCP_ENABLE_SAFE_SPARQL=1`, `AGENT_ALLOW_SPARQL=1`
 | `GATEWAY_MAX_BODY_BYTES` | Максимальный размер HTTP тела, проксируемого Gateway; по умолчанию 16 MiB. Превышение возвращает `413` до отправки запроса сервису. |
 | `AUTH_ENABLED` | `0` отключает Yandex ID login; `1` включает. |
 | `AUTH_COOKIE_NAME`, `AUTH_COOKIE_MAX_AGE`, `AUTH_COOKIE_DOMAIN`, `AUTH_COOKIE_SAME_SITE`, `AUTH_COOKIE_SECURE` | Имя, срок жизни, domain, SameSite и Secure-флаг сессионной cookie. Для HTTPS production включайте Secure. |
-| `AUTH_ALLOWED_DOMAINS` | Необязательный список разрешённых email-доменов через запятую. |
-| `AUTH_LOGOUT_REDIRECT`, `AUTH_DEBUG` | URL редиректа после выхода и диагностический режим OAuth. |
-| `AUTH_SERVICE_URL` | В Compose `http://auth-service:8092`; Gateway одновременно отправляет туда `/auth/*` и проверку сессии. При пустом значении локальный legacy Auth остаётся для разработки. |
-| `AUTH_INTERNAL_SECRET` | Случайный секрет длиной не менее 32 символов между Gateway и Auth. Compose использует локальное значение только для режима с выключенным OAuth; при `AUTH_ENABLED=1` задайте свой секрет. Auth endpoint `/internal/session` не публикуется наружу и отвечает только на запрос с этим секретом. |
-| `AUTH_REDIS_URL` | Compose использует приватный `auth-redis`; сессии и одноразовый OAuth state имеют TTL. Redis AOF хранится в volume `auth_sessions`. |
+| `AUTH_ALLOWED_DOMAINS` | Необязательный список разрешённых email-доменов через запятую. Действует при выключенном режиме доступа по email. Пустой список разрешает вход с любым доменом. |
+| `AUTH_EMAIL_ACCESS_ENABLED` | `0` по умолчанию. При `1` доступ определяется полным основным email и списком выдач в Redis. Требует `AUTH_ENABLED=1`. |
+| `AUTH_BOOTSTRAP_ADMIN_EMAIL` | Основной email первого администратора. Задаётся только в конфигурации сервера. |
+| `AUTH_LOGOUT_REDIRECT` | URL редиректа после выхода. |
+| `AUTH_SERVICE_URL` | В Compose `http://auth-service:8092`; Gateway одновременно отправляет туда `/auth/*` и проверку сессии. В Compose адрес задаётся в `compose.yaml`. Для отдельного запуска Gateway укажите доступный URL Auth Service. |
+| `AUTH_INTERNAL_SECRET` | Случайный секрет длиной не менее 32 символов между Gateway и Auth. Задайте одинаковое значение в окружении Gateway и Auth через файл `CRM_MONITOR_ENV_FILE` (по умолчанию `.env`). При `AUTH_ENABLED=1` секрет обязателен. Auth endpoint `/internal/session` не публикуется наружу и отвечает только на запрос с этим секретом. |
+| `AUTH_REDIS_URL` | Compose использует приватный `auth-redis`; сессии и одноразовый OAuth state имеют TTL. Список доступа хранится без TTL. Redis AOF хранится в volume `auth_sessions`. |
 | `AUTH_PUBLIC_ORIGIN` | Публичный origin без пути; должен совпадать с origin из `YANDEX_REDIRECT_URI`. Callback закреплён на `/auth/callback`. |
 | `ANALYTICS_SERVICE_URL` | Compose направляет девять аналитических API в `analytics-service`; пустое значение оставляет запросы в legacy обработчиках на время переключения или отката. |
 | `YANDEX_CLIENT_ID`, `YANDEX_CLIENT_SECRET`, `YANDEX_REDIRECT_URI` | OAuth credentials и callback; нужны при `AUTH_ENABLED=1`. |
 | `YANDEX_SCOPES`, `YANDEX_AUTH_URL`, `YANDEX_TOKEN_URL`, `YANDEX_PROFILE_URL` | OAuth scopes и endpoint-ы Yandex ID; обычно остаются значениями из примера. |
 
-В Compose OAuth-переменные и остальные не нужные Auth учётные данные очищаются из Gateway, Agent, MCP и Analytics. Auth доступен Gateway и Redis через отдельную сеть и не подключён к RDF-сети. Analytics напрямую читает RDF через общую сеть с Gateway и не имеет опубликованного host-порта. Для production задайте случайный `AUTH_INTERNAL_SECRET`, HTTPS callback и `AUTH_COOKIE_SECURE=1`.
 | `ONTOLOGY_ADMIN_TOKEN` | пусто | Общий серверный bearer token для административных операций с онтологиями и инструментами: сохранение/публикация/удаление онтологий, публикация и удаление запросов. Не путать с `MCP_AUTH_TOKEN`. |
 | `ONTOLOGY_AUTO_PUBLISH_BUILTINS` | `0` | `1` включает фоновую публикацию четырёх встроенных онтологий при запуске контейнера `ontology-service`. Публикуются только файлы, совпадающие с версиями в образе, если их графы пусты или отсутствуют. |
 | `PUBLIC_ORIGIN` | пусто | Публичный origin приложения (`https://crm.example.org`, без пути), который должен совпасть с браузерным заголовком `Origin`. Задайте за reverse proxy, если он передаёт приложению внутренний `Host`; при пустом значении origin сверяется с `Host`. Применяется ко всем административным POST/DELETE операциям. |
 | `ONTOLOGY_QUARANTINE_DAYS` | Срок хранения удалённых онтологий в карантине, от 1 до 3650 дней; по умолчанию 30. |
 | `ONTOLOGY_AI_BASE_URL`, `ONTOLOGY_AI_MODEL`, `ONTOLOGY_AI_TIMEOUT`, `ONTOLOGY_AI_MAX_TOOL_CALLS` | Endpoint, модель, timeout и предел read-only ontology MCP вызовов помощника проектирования. |
+
+
+В Compose OAuth-переменные и остальные не нужные Auth учётные данные очищаются из Gateway, Agent, MCP и Analytics. Auth доступен Gateway и Redis через отдельную сеть и не подключён к RDF-сети. Analytics напрямую читает RDF через общую сеть с Gateway и не имеет опубликованного host-порта. Для production задайте случайный `AUTH_INTERNAL_SECRET`, HTTPS callback и `AUTH_COOKIE_SECURE=1`.
+
+### Доступ по email и администрирование сервера
+
+В тестовом окружении настройте Yandex ID, `AUTH_PUBLIC_ORIGIN`, соответствующий `YANDEX_REDIRECT_URI` и случайный `AUTH_INTERNAL_SECRET` длиной от 32 символов. Укажите `AUTH_ENABLED=1`, `AUTH_EMAIL_ACCESS_ENABLED=1` и `AUTH_BOOTSTRAP_ADMIN_EMAIL` с основным адресом первого администратора. Для HTTPS задайте `AUTH_COOKIE_SECURE=1`. При неверной конфигурации режима защищённые маршруты закрыты.
+
+Из корня репозитория пересоздайте Gateway и Auth Service. Для файла `.env.micro_services` используйте обе настройки пути
+
+```bash
+export CRM_MONITOR_ENV_FILE="$PWD/.env.micro_services"
+docker compose --env-file "$CRM_MONITOR_ENV_FILE" up -d --build --force-recreate auth-service crm-pulse-monitor
+docker compose --env-file "$CRM_MONITOR_ENV_FILE" ps
+docker compose --env-file "$CRM_MONITOR_ENV_FILE" logs --tail=100 auth-service crm-pulse-monitor
+```
+
+`docker compose restart` не перечитывает переменные окружения. Для другого файла измените путь в первой команде. Открывайте приложение по адресу `AUTH_PUBLIC_ORIGIN`, например `http://127.0.0.1:8085` при `CRM_PULSE_MONITOR_PORT=8085`. Адрес callback должен быть `AUTH_PUBLIC_ORIGIN` с суффиксом `/auth/callback` и совпадать с адресом в настройках приложения Yandex ID. Указывайте origin без завершающего слеша.
+
+Войдите заново под первым администратором и откройте «Администрирование» или `/admin`. Старые сессии без выдачи доступа требуют повторного входа. Пока список пуст, доступ есть только у первого администратора. Сверяется полный основной адрес Yandex ID после удаления пробелов по краям и приведения к нижнему регистру. Дополнительные адреса профиля и разрешённые ранее домены доступа не дают. Роль меняется со следующего запроса. После удаления и повторного добавления требуется новый вход.
+
+Список хранится в Redis на томе `auth_sessions`. Сохраняйте этот том при пересоздании контейнеров. Для восстановления доступа измените `AUTH_BOOTSTRAP_ADMIN_EMAIL` в конфигурации и пересоздайте оба сервиса. Войдите под новым адресом. Первого администратора нельзя изменить через API. Роль пользователя даёт доступ к приложению. Роль администратора также открывает панель управления доступом. Права на изменение онтологий по-прежнему проверяются через `ONTOLOGY_ADMIN_TOKEN`.
+
+Для изменения списка пользователей нужны роль администратора и браузерный `Origin`, точно совпадающий с `AUTH_PUBLIC_ORIGIN`. API возвращает `401` при недействующей сессии, `403` при недостатке прав или неверном origin и `503` при недоступности Auth или Redis. Для рабочего сервера сначала проверьте вход и восстановление в тестовом окружении. Включение выполняйте отдельно в конфигурации рабочего сервера. При выключении режима снова действует `AUTH_ALLOWED_DOMAINS`.
 
 ## Docker Compose параметры
 
@@ -447,7 +472,7 @@ Synthetic mode требует `MCP_ENABLE_SAFE_SPARQL=1`, `AGENT_ALLOW_SPARQL=1`
 
 | Переменная | Значение по умолчанию | Назначение |
 |---|---:|---|
-| `CRM_MONITOR_ENV_FILE` | `.env` | Файл окружения контейнеров. Для отдельного файла укажите его в командной строке. |
+| `CRM_MONITOR_ENV_FILE` | `.env` | Путь к файлу окружения контейнеров. Передайте переменную оболочки вместе с `docker compose --env-file ПУТЬ` для подстановки из того же файла. |
 | `CRM_MONITOR_GID` | `1000` | Дополнительный GID пользователя хоста, которому нужно дать доступ на запись к bind-mounted каталогу `ontologies/`. |
 | `MCP_HOST`, `MCP_PORT` | `127.0.0.1`, `8090` | Bind address/порт MCP при локальном запуске; Compose переопределяет адрес на `0.0.0.0` внутри контейнера. |
 | `CRM_PULSE_MONITOR_PORT` | `8088` | Порт dashboard на loopback хоста. |

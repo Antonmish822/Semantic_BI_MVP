@@ -58,7 +58,7 @@ cp .env.example .env
 - для GraphDB задайте `RDF_URL` и `GRAPHDB_REPOSITORY`; для Fuseki задайте `RDF_URL` как URL dataset, например `http://127.0.0.1:3030/Persistent` (сервер добавит `/query`, если его нет в URL);
 - задайте `GRAPH_PREFIX` для RDF-проекции. Пример адреса, repository и префикса показан в [`.env.example`](.env.example); подставьте значения вашего GraphDB стенда;
 - если хранилище требует авторизацию, заполните `RDF_USERNAME` и `RDF_PASSWORD`;
-- для Yandex ID укажите `AUTH_ENABLED=1`, `YANDEX_CLIENT_ID`, `YANDEX_CLIENT_SECRET`, `YANDEX_REDIRECT_URI` и (опционально) `AUTH_ALLOWED_DOMAINS`.
+- для Yandex ID укажите `AUTH_ENABLED=1`, `YANDEX_CLIENT_ID`, `YANDEX_CLIENT_SECRET`, `YANDEX_REDIRECT_URI`, `AUTH_PUBLIC_ORIGIN` и случайный `AUTH_INTERNAL_SECRET` длиной от 32 символов. Настройте `AUTH_ALLOWED_DOMAINS` или [доступ по email](docs/CONFIGURATION.md#доступ-по-email-и-администрирование-сервера).
 - задайте `ONTOLOGY_ADMIN_TOKEN`, чтобы разрешить административные операции с онтологиями и инструментами, включая публикацию запросов; `POLZA_API_KEY` нужен для помощника онтологий и AI-agent.
 
 Выполняйте команды из корня репозитория. Запустите сервисы в отдельных терминалах:
@@ -95,6 +95,15 @@ CRM_MONITOR_GID="$(id -g)" CRM_MONITOR_ENV_FILE=.env.ai-agent \
 ```
 
 `--env-file` нужен, чтобы Compose использовал значения из `.env.ai-agent` также для подстановки портов, URL GraphDB и Docker-сети. Подробности — в [справочнике конфигурации](docs/CONFIGURATION.md#как-приложение-читает-конфигурацию).
+
+Для файла `.env.micro_services` примените те же настройки пути. При изменении параметров авторизации пересоздайте Auth и Gateway
+
+```bash
+export CRM_MONITOR_ENV_FILE="$PWD/.env.micro_services"
+docker compose --env-file "$CRM_MONITOR_ENV_FILE" up -d --build --force-recreate auth-service crm-pulse-monitor
+```
+
+Настройка доступа по email, первого администратора и восстановление доступа описаны в [справочнике конфигурации](docs/CONFIGURATION.md#доступ-по-email-и-администрирование-сервера).
 
 Если GraphDB опубликована на хосте, задайте её адрес из сети контейнера, например `RDF_URL_DOCKER=http://host.docker.internal:7200`.
 
