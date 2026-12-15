@@ -10,6 +10,7 @@ WHERE {
   GRAPH ?activity_graph {
     ?activity b24:responsible ?employee .
   }
+  # dashboard:employee-class
   FILTER(STRSTARTS(STR(?activity_graph), {{graph_prefix}})
          && CONTAINS(STR(?activity_graph), ":activity:"))
   FILTER(?selected_project = "all" || EXISTS {

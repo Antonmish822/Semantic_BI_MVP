@@ -1,0 +1,18 @@
+PREFIX b24: <https://example.org/bitrix24#>
+SELECT ?activity ?activityDate ?subject ?lead ?leadTitle
+WHERE {
+  GRAPH ?activityGraph {
+    ?activity b24:bindingLead ?lead ; b24:createdAt ?activityDate .
+    OPTIONAL { ?activity b24:subject ?subject . }
+  }
+  FILTER(STRSTARTS(STR(?activityGraph), "urn:fixture:cards:"))
+  GRAPH ?leadGraph {
+    ?lead b24:assignedTo ?employee .
+    OPTIONAL { ?lead b24:title ?leadTitle . }
+  }
+  FILTER(STRSTARTS(STR(?leadGraph), "urn:fixture:cards:"))
+  GRAPH ?employeeGraph { ?employee b24:lastName "Шульгин" . }
+  FILTER(STRSTARTS(STR(?employeeGraph), "urn:fixture:cards:"))
+}
+ORDER BY DESC(?activityDate)
+LIMIT 10

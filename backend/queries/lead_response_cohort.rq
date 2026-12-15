@@ -14,7 +14,10 @@ WHERE {
     WHERE {
       VALUES ?as_of { {{as_of}} }
       BIND(?as_of - "P119D"^^xsd:dayTimeDuration AS ?cohort_start)
-      GRAPH ?lead_graph { ?lead b24:createdAt ?created_raw }
+      GRAPH ?lead_graph {
+        ?lead b24:createdAt ?created_raw .
+        # dashboard:lead-class
+      }
       FILTER(STRSTARTS(STR(?lead_graph), {{graph_prefix}})
              && CONTAINS(STR(?lead_graph), ":lead:"))
       BIND(xsd:dateTime(STR(?created_raw)) AS ?created_value)

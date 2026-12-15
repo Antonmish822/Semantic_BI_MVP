@@ -15,17 +15,21 @@ export type Category = { id: string; name: string };
 export type PortfolioEntry = {
   uri?: string; name?: string; active_deals?: number; activities_24h?: number;
   activities_7d?: number; activities_30d?: number; inactive_deals_7d?: number;
+  card_available?: boolean;
 };
 export type PulseResponse = {
   available: boolean;
   backend?: string;
   as_of?: string;
+  coverage_revision?: string;
+  activity_coverage_verified?: boolean;
   summary: {
     active_deals: number;
     created_24h: number;
     created_7d: number;
     created_30d: number;
     red_deals_count: number;
+    red_deals_unknown_count?: number;
   };
   employees?: PortfolioEntry[];
   categories: Category[];

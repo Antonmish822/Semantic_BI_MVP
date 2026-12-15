@@ -1,0 +1,17 @@
+x-projection-coverage: &projection-coverage
+  environment:
+    DASHBOARD_ACTIVITY_COVERAGE_FILE: /app/projection-coverage/activity.json
+    DASHBOARD_LEAD_DEAL_COVERAGE_FILE: /app/projection-coverage/lead-deal.json
+  volumes:
+    - type: bind
+      source: ${DASHBOARD_COVERAGE_DIR:?Specify the loader coverage directory}
+      target: /app/projection-coverage
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  analytics-service:
+    <<: *projection-coverage
+  ontology-service:
+    <<: *projection-coverage

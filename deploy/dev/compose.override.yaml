@@ -51,7 +51,9 @@ services:
     environment:
       ONTOLOGY_AUTO_PUBLISH_BUILTINS: '0'
       ONTOLOGY_ADMIN_TOKEN: ''
-    volumes: !override [ontologies:/app/ontologies]
+    volumes: !override
+      - ontologies:/app/ontologies
+      - dashboard_releases:/app/dashboard-releases
     networks: !override [rdf_store, ontology_internal, dev_egress]
 
   agent-service:

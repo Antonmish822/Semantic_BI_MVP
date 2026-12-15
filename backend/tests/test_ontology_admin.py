@@ -46,9 +46,18 @@ class OntologyAdminChecks(unittest.TestCase):
 
     def test_turtle_syntax_and_expected_ontology_uri(self):
         self.assertEqual(len(parse_ttl(TTL, "sample")), 2)
-        for text, slug in [("not Turtle", "sample"), (TTL.replace("sample>", "other>"), "sample")]:
-            with self.assertRaises(OntologyError):
-                parse_ttl(text, slug)
+        with self.assertRaises(OntologyError):
+            parse_ttl("not Turtle", "sample")
+        for text, detail in (
+            (TTL.replace("sample>", "other>"), "<urn:bitrix24:ontology:other>"),
+            (TTL + "\n<urn:bitrix24:ontology:other> a owl:Ontology .", "несколько URI (2)"),
+            (TTL.replace("a owl:Ontology", "a owl:Class"), "отсутствует объявление owl:Ontology"),
+        ):
+            with self.subTest(detail=detail):
+                with self.assertRaises(OntologyError) as error:
+                    parse_ttl(text, "sample")
+                self.assertIn("<urn:bitrix24:ontology:sample>", str(error.exception))
+                self.assertIn(detail, str(error.exception))
 
     def test_path_traversal_and_sha_conflict(self):
         with tempfile.TemporaryDirectory() as tmp:

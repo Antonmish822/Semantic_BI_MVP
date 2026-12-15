@@ -4,7 +4,7 @@ import base64
 import json
 import os
 from dataclasses import dataclass
-from urllib.parse import quote, quote_plus, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -69,8 +69,13 @@ class RDFSelectTransport:
         self.graph_prefix = config.graph_prefix
         self.timeout = config.timeout
 
-    def select(self, query: str) -> list[dict[str, dict[str, str]]]:
-        body = ("query=" + quote_plus(query)).encode("utf-8")
+    def select(self, query: str, *, explicit_only: bool = False) -> list[dict[str, dict[str, str]]]:
+        params = {"query": query}
+        if explicit_only:
+            if self.backend != "graphdb":
+                raise ValueError("Explicit-only SELECT requires GraphDB")
+            params["infer"] = "false"
+        body = urlencode(params).encode("utf-8")
         headers = {
             "Accept": "application/sparql-results+json",
             "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",

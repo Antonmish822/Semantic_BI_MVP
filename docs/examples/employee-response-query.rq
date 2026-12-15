@@ -1,0 +1,40 @@
+PREFIX b24: <https://example.org/bitrix24#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+PREFIX ofn: <http://www.ontotext.com/sparql/functions/>
+SELECT (AVG(?response_value) AS ?response_minutes)
+       (COUNT(?first_activity_at) AS ?sample_size)
+       (COUNT(?lead) AS ?cohort_size)
+       ((COUNT(?lead) - COUNT(?first_activity_at)) AS ?unanswered_count)
+WHERE {
+  { SELECT ?lead ?created_at (MIN(?activity_at) AS ?first_activity_at)
+    WHERE {
+      { SELECT ?lead (MIN(xsd:dateTime(STR(?created_raw))) AS ?created_at)
+        WHERE {
+          GRAPH ?lead_graph {
+            ?lead b24:createdAt ?created_raw ; b24:assignedTo ?employee .
+          }
+          FILTER(STRSTARTS(STR(?lead_graph), "urn:bitrix24:entity:garpix-bitrix24-ru-v2-parallel:lead:"))
+          GRAPH ?employee_graph { ?employee b24:lastName "Шульгин" . }
+          FILTER(STRSTARTS(STR(?employee_graph), "urn:bitrix24:entity:garpix-bitrix24-ru-v2-parallel:user:"))
+        }
+        GROUP BY ?lead
+        HAVING(COUNT(DISTINCT ?created_raw) = 1)
+      }
+      VALUES (?period_start ?period_end) {
+        ({{date_from}}^^xsd:dateTime {{date_to}}^^xsd:dateTime)
+      }
+      BIND(NOW() AS ?as_of)
+      FILTER(?created_at >= ?period_start && ?created_at < ?period_end && ?created_at <= ?as_of)
+      OPTIONAL {
+        GRAPH ?activity_graph {
+          ?activity b24:bindingLead ?lead ; b24:createdAt ?activity_raw .
+        }
+        FILTER(STRSTARTS(STR(?activity_graph), "urn:bitrix24:entity:garpix-bitrix24-ru-v2-parallel:activity:"))
+        BIND(xsd:dateTime(STR(?activity_raw)) AS ?activity_at)
+        FILTER(?activity_at >= ?created_at && ?activity_at < ?period_end && ?activity_at <= ?as_of)
+      }
+    }
+    GROUP BY ?lead ?created_at
+  }
+  BIND(ofn:asMillis(?first_activity_at - ?created_at) / 60000.0 AS ?response_value)
+}

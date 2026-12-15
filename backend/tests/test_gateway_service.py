@@ -1,7 +1,9 @@
 import re
 import unittest
 from urllib.parse import parse_qs, urlsplit
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+
+import httpx
 
 from fastapi.testclient import TestClient
 
@@ -20,6 +22,11 @@ class GatewayRoutingChecks(unittest.TestCase):
             ("/auth/callback", "GET"): "auth",
             ("/api/pulse", "GET"): "analytics",
             ("/api/view-state", "GET"): "analytics",
+            ("/api/dashboard-schema", "GET"): "analytics",
+            ("/api/dashboard-blocks/deals.kpi", "GET"): "analytics",
+            ("/api/employee-cards/42/schema", "GET"): "analytics",
+            ("/api/employee-cards/42/data", "POST"): "analytics",
+            ("/api/dashboard-classifications/activate", "POST"): "ontology",
             ("/api/ontologies", "GET"): "ontology",
             ("/api/ontologies/test", "PUT"): "ontology",
             ("/api/ontology-assistant/suggest", "POST"): "ontology",
@@ -44,11 +51,53 @@ class GatewayRoutingChecks(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json(), {"error": "Auth service unavailable"})
 
+    def test_dashboard_schema_uses_the_same_authentication_boundary_as_analytics(self):
+        url = "/api/dashboard-schema?page=deals"
+        with patch.dict("os.environ", {"AUTH_ENABLED": "true"}), \
+                patch.object(gateway, "_session", return_value=(401, None)), \
+                patch.object(gateway, "_proxy") as proxy:
+            response = self.client.get(url, follow_redirects=False)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["next"], [url])
+        proxy.assert_not_called()
+
+    def test_dashboard_editor_receives_only_the_gateway_verified_identity(self):
+        with patch.dict("os.environ", {"AUTH_ENABLED": "1", "DASHBOARD_INTERNAL_SECRET": "g" * 32}), \
+                patch.object(gateway, "_session", return_value=(200, "verified-user")), \
+                patch.object(httpx.AsyncClient, "request", new_callable=AsyncMock) as request:
+            request.return_value = httpx.Response(200, json={})
+            result = self.client.post("/api/dashboard-classifications/history", json={},
+                                      headers={"X-Authenticated-User": "forged", "X-Dashboard-Secret": "forged"})
+        self.assertEqual(result.status_code, 200)
+        forwarded = request.call_args.kwargs["headers"]
+        self.assertEqual(forwarded["x-authenticated-user"], "verified-user")
+        self.assertEqual(forwarded["x-dashboard-secret"], "g" * 32)
+
     def test_gateway_rejects_oversized_proxy_request_before_forwarding(self):
         with patch.dict("os.environ", {"GATEWAY_MAX_BODY_BYTES": "4"}):
             response = self.client.post("/api/agent", content=b"12345", headers={"X-Request-ID": "oversize"})
         self.assertEqual(response.status_code, 413)
         self.assertEqual(response.headers["x-request-id"], "oversize")
+
+    def test_employee_card_view_receives_service_credentials_only_from_verified_session(self):
+        path = "/api/employee-cards/42/schema"
+        supplied = {"X-Authenticated-User": "forged", "X-Employee-Card-View-Secret": "forged"}
+        env = {"AUTH_ENABLED": "1", "EMPLOYEE_CARD_VIEW_SECRET": "v" * 32}
+        with patch.dict("os.environ", env), \
+                patch.object(gateway, "_session", return_value=(200, "verified-user")), \
+                patch.object(httpx.AsyncClient, "request", new_callable=AsyncMock) as request:
+            request.return_value = httpx.Response(200, json={}, headers={"Cache-Control": "private, no-store"})
+            result = self.client.get(path, headers=supplied)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.headers["cache-control"], "private, no-store")
+            forwarded = request.call_args.kwargs["headers"]
+            self.assertEqual(forwarded["x-authenticated-user"], "verified-user")
+            self.assertEqual(forwarded["X-Employee-Card-View-Secret"], "v" * 32)
+            with patch.dict("os.environ", {"AUTH_ENABLED": "0"}):
+                self.client.get(path, headers=supplied)
+            forwarded = {name.lower(): value for name, value in request.call_args.kwargs["headers"].items()}
+            self.assertNotIn("x-authenticated-user", forwarded)
+            self.assertNotIn("x-employee-card-view-secret", forwarded)
 
     def test_legacy_and_react_page_switch_uses_the_same_urls(self):
         pages = {

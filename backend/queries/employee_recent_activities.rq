@@ -16,6 +16,7 @@ WHERE {
     OPTIONAL { ?activity b24:subject ?subject }
     OPTIONAL { ?activity b24:owner ?owner }
   }
+  # dashboard:employee-class
   FILTER(STRSTARTS(STR(?activity_graph), {{graph_prefix}})
          && CONTAINS(STR(?activity_graph), ":activity:"))
   FILTER(?selected_employee = "all" || STR(?employee) = ?selected_employee)

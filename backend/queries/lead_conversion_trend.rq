@@ -10,6 +10,7 @@ SELECT ?lead ?created_at ?category_code
 WHERE {
   GRAPH ?lead_graph {
     ?lead b24:createdAt ?lead_created_raw .
+    # dashboard:lead-class
   }
   FILTER(STRSTARTS(STR(?lead_graph), {{graph_prefix}})
          && CONTAINS(STR(?lead_graph), ":lead:"))
@@ -17,9 +18,9 @@ WHERE {
 
   GRAPH ?deal_graph {
     ?deal b24:originLead ?lead ;
-          b24:stageSemantic "P" ;
           b24:createdAt ?deal_created_raw ;
           b24:categoryCode ?category_code .
+    ?deal b24:stageSemantic "P" . # dashboard:conversion-class
   }
   FILTER(STRSTARTS(STR(?deal_graph), {{graph_prefix}})
          && CONTAINS(STR(?deal_graph), ":deal:"))

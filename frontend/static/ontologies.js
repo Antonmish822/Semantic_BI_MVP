@@ -218,7 +218,14 @@
   function renderError(error) {const area=$('assistant-history');area.append(element('p',`${error.code||'Ошибка'}: ${error.message}`,'assistant-error'));}
   $('assistant-send').onclick=()=>sendSuggestion($('assistant-prompt').value);
   $('assistant-prompt').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();$('assistant-send').click();}});
-  document.querySelectorAll('[data-prompt]').forEach(button=>button.onclick=()=>{$('assistant-prompt').value=button.dataset.prompt;sendSuggestion(button.dataset.prompt);});
+  document.querySelectorAll('[data-prompt]').forEach(button => {
+    button.onclick = () => {
+      if ($('assistant-send').disabled) return;
+      const prompt = $('assistant-prompt');
+      prompt.value = button.dataset.prompt;
+      prompt.focus();
+    };
+  });
   window.addEventListener('beforeunload',event=>{if(state.dirty){event.preventDefault();event.returnValue='';}});
   refreshList().catch(e=>notice(e.message,true));
   api('/api/ontology-assistant/config').then(config=>{state.assistantReady=config.enabled;$('assistant-model').textContent=`Модель: ${config.model} · смена через ONTOLOGY_AI_MODEL на сервере`;$('assistant-state').textContent=config.enabled?'Готов':'Не настроен';if(!config.enabled)renderError({message:'Задайте POLZA_API_KEY в окружении сервера; редактор останется доступен.'});}).catch(()=>{$('assistant-state').textContent='Конфигурация недоступна';});

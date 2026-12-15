@@ -12,7 +12,9 @@ WHERE {
   GRAPH ?lead_graph {
     ?lead b24:createdAt ?created_raw ;
           b24:assignedTo ?assigned_to .
+    # dashboard:lead-class
   }
+  # dashboard:employee-class
   FILTER(STRSTARTS(STR(?lead_graph), {{graph_prefix}})
          && CONTAINS(STR(?lead_graph), ":lead:"))
   BIND(xsd:dateTime(STR(?created_raw)) AS ?created_at)
@@ -60,8 +62,8 @@ WHERE {
     WHERE {
       GRAPH ?deal_graph {
         ?deal b24:originLead ?lead ;
-              b24:stageSemantic "P" ;
               b24:createdAt ?deal_raw .
+        ?deal b24:stageSemantic "P" . # dashboard:conversion-class
       }
       FILTER(STRSTARTS(STR(?deal_graph), {{graph_prefix}})
              && CONTAINS(STR(?deal_graph), ":deal:"))

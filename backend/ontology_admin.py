@@ -18,9 +18,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from rdflib import Graph, Literal, OWL, URIRef
+from rdflib import Graph, Literal, OWL, RDF, URIRef
 from rdflib.compare import isomorphic, to_canonical_graph
 from rdflib.namespace import XSD
+
+from common.dashboard_releases import DASHBOARD_CLASS_PREFIX, DASHBOARD_SLUG_PREFIX
+from common.employee_card_sources import CARD_NAMESPACE
 
 MAX_TTL_BYTES = 256 * 1024
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -305,6 +308,7 @@ def restore_quarantined(directory: Path, operation_id: str, store: object) -> di
                 backup_graph=Graph().parse(data=backup_bytes,format="turtle")
                 if _rdf_fingerprint(backup_graph)!=graph_fingerprint:
                     raise OntologyError(409,"Снимок графа в карантине не совпадает с исходным fingerprint")
+                _guard_dashboard_publication(slug, backup_graph)
                 from ontology import list_published_ontologies, describe_ontology
                 existing=any(row["slug"]==slug for row in list_published_ontologies(store))
                 if existing:
@@ -385,7 +389,14 @@ def parse_ttl(text: str, slug: str) -> Graph:
     expected = URIRef(ontology_uri(slug))
     if ontology_subjects != {expected}:
         found = sorted(str(item) for item in ontology_subjects)
-        raise OntologyError(422, "В Turtle должен быть ровно один owl:Ontology с URI, вычисленным из имени файла",
+        if not found:
+            explanation = "В тексте отсутствует объявление owl:Ontology."
+        elif len(found) == 1:
+            shown_uri = found[0] if len(found[0]) <= 180 else found[0][:177] + "…"
+            explanation = f"В тексте указан <{shown_uri}>."
+        else:
+            explanation = f"Найдено несколько URI ({len(found)}). Оставьте одно объявление для выбранного файла."
+        raise OntologyError(422, f"Ожидается одно объявление owl:Ontology с URI <{expected}>. {explanation}",
                             expected_uri=str(expected), found_uris=found)
     if not subjects or len(graph) == 0:
         raise OntologyError(422, "Turtle не содержит триплетов")
@@ -467,6 +478,23 @@ def read_ontology(directory: Path, slug: str) -> tuple[str, str]:
     return text, hashlib.sha256(raw).hexdigest()
 
 
+def _guard_dashboard_publication(slug: str, graph: Graph) -> None:
+    if any(graph.subjects(RDF.type, URIRef(CARD_NAMESPACE + "EmployeeCard"))):
+        raise OntologyError(409, "Карточка сотрудника активируется через панель выпуска карточки")
+    if slug.startswith(DASHBOARD_SLUG_PREFIX) or any(
+            str(subject).startswith(DASHBOARD_CLASS_PREFIX) for subject in graph.subjects()):
+        raise OntologyError(409, "Эта онтология активируется через профиль дашборда")
+
+
+@contextmanager
+def checked_ontology_revision(directory: Path, slug: str, expected_sha: str):
+    with FILE_LOCK, _process_lock(directory, ".ontology-files.lock"):
+        text, actual_sha = read_ontology(directory, slug)
+        if not hmac.compare_digest(actual_sha, expected_sha):
+            raise OntologyError(409, "Сохранённая ревизия изменилась. Откройте файл заново")
+        yield text
+
+
 def graph_store_url(base_url: str, repository: str, uri: str) -> str:
     return (f"{base_url.rstrip('/')}/repositories/{quote(repository, safe='')}/rdf-graphs/service"
             f"?graph={quote(uri, safe='')}")
@@ -515,6 +543,8 @@ def publish_builtin_if_missing(directory: Path, builtin_file: Path, store: objec
 
 
 def _publish_locked(directory: Path, slug: str, store: object, expected_sha256: str | None = None) -> dict[str, object]:
+    if slug.startswith(DASHBOARD_SLUG_PREFIX):
+        raise OntologyError(409, "Эта онтология активируется через профиль дашборда")
     backend = getattr(store, "backend")
     if backend != "graphdb":
         raise OntologyError(501, "Публикация онтологий поддерживается только при RDF_BACKEND=graphdb")
@@ -539,6 +569,7 @@ def _publish_locked(directory: Path, slug: str, store: object, expected_sha256: 
     except FileNotFoundError as exc:
         raise OntologyError(404, "Файл не найден") from exc
     file_graph = parse_ttl(file_text, slug)
+    _guard_dashboard_publication(slug, file_graph)
     uri = ontology_uri(slug)
     url = graph_store_url(getattr(store, "base_url"), getattr(store, "repository"), uri)
     try:

@@ -1,0 +1,31 @@
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix cls: <urn:crm-pulse:dashboard-class:> .
+@prefix dash: <urn:crm-pulse:dashboard:> .
+
+<urn:bitrix24:ontology:dashboard-leads-sla-calendar-test> a owl:Ontology .
+
+cls:LeadAnyActivity120Work a dash:LeadResponseSla ;
+    rdfs:label "Любая активность за 120 рабочих минут"@ru ;
+    dash:deadlineMinutes 120 ;
+    dash:eventKind "any" ;
+    dash:linkMode "either" ;
+    dash:completedOnly false ;
+    dash:direction "any" ;
+    dash:workCalendar cls:SalesCalendarTest .
+
+cls:SalesCalendarTest a dash:WorkingCalendar ;
+    dash:timeZone "Europe/Moscow" ;
+    dash:workInterval
+        [ dash:weekday 1 ; dash:startsAt "09:00" ; dash:endsAt "13:00" ],
+        [ dash:weekday 1 ; dash:startsAt "14:00" ; dash:endsAt "18:00" ],
+        [ dash:weekday 2 ; dash:startsAt "09:00" ; dash:endsAt "13:00" ],
+        [ dash:weekday 2 ; dash:startsAt "14:00" ; dash:endsAt "18:00" ],
+        [ dash:weekday 3 ; dash:startsAt "09:00" ; dash:endsAt "13:00" ],
+        [ dash:weekday 3 ; dash:startsAt "14:00" ; dash:endsAt "18:00" ],
+        [ dash:weekday 4 ; dash:startsAt "09:00" ; dash:endsAt "13:00" ],
+        [ dash:weekday 4 ; dash:startsAt "14:00" ; dash:endsAt "18:00" ],
+        [ dash:weekday 5 ; dash:startsAt "09:00" ; dash:endsAt "13:00" ],
+        [ dash:weekday 5 ; dash:startsAt "14:00" ; dash:endsAt "18:00" ] ;
+    dash:holiday "2026-11-30"^^xsd:date .

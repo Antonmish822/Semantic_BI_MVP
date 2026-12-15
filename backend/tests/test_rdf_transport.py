@@ -6,6 +6,7 @@ import ast
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -85,6 +86,14 @@ class RDFTransportChecks(unittest.TestCase):
         query = load_query("pulse_summary.rq", 'urn:test:"value"')
         self.assertIn(literal, query)
         self.assertNotIn("{{graph_prefix}}", query)
+
+    def test_explicit_query_opt_in_sets_the_graphdb_inference_parameter(self):
+        result = {"results": {"bindings": []}}
+        with patch("common.rdf_transport.urlopen", return_value=Response(result)) as open_url:
+            transport = create_rdf_transport({"RDF_BACKEND": "graphdb"})
+            transport.select("SELECT * WHERE { ?s ?p ?o }", explicit_only=True)
+        data = open_url.call_args.args[0].data.decode()
+        self.assertEqual(parse_qs(data)["infer"], ["false"])
 
 
 if __name__ == "__main__":

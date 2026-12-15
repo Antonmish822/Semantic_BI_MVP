@@ -17,9 +17,10 @@ WHERE {
       VALUES ?selected_project { {{selected_project}} }
       GRAPH ?deal_graph {
         ?deal b24:assignedTo ?employee ;
-              b24:categoryCode ?category_code ;
-              b24:stageSemantic "P" .
+              b24:categoryCode ?category_code .
+        ?deal b24:stageSemantic "P" . # dashboard:portfolio-class
       }
+      # dashboard:employee-class
       FILTER(?selected_project = "all"
              || STR(?category_code) = ?selected_project)
       FILTER(STRSTARTS(STR(?deal_graph), {{graph_prefix}})
@@ -64,6 +65,7 @@ WHERE {
           ?activity b24:owner ?activity_deal ;
                     b24:ownerTypeId "2" .
         }
+        # dashboard:category-activity-scope
         GRAPH ?category_deal_graph {
           ?activity_deal b24:categoryCode ?activity_category_code .
         }

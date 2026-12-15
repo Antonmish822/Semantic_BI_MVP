@@ -49,6 +49,7 @@ services:
       ONTOLOGY_AUTO_PUBLISH_BUILTINS: '0'
     volumes: !override
       - /home/antonmisurov81/Semantic_BI_MVP/ontologies:/app/ontologies:rw
+      - dashboard_releases:/app/dashboard-releases
 
   agent-service:
     <<: *limits

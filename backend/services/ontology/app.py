@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from rdflib import Graph
 
@@ -29,6 +30,8 @@ from ontology_assistant import (
 )
 from ontology import class_statistics, published_context
 from services.analytics.domain import create_store_client
+from services.ontology.dashboard_editor import editor_enabled, handle_dashboard_editor
+from services.ontology.employee_card_editor import enabled as card_editor_enabled, handle_employee_card
 
 app = FastAPI(title="Semantic BI Ontology", docs_url=None, redoc_url=None)
 ONTOLOGY_DIR = Path(os.environ.get("ONTOLOGY_DIR", str(ONTOLOGIES_DIR)))
@@ -111,6 +114,27 @@ def health():
 async def ontology_api(path: str, request: Request):
     route = "/api/" + path
     body = await request.body()
+    if route.startswith("/api/dashboard-classifications/") and request.method == "POST":
+        if not editor_enabled():
+            return _error(404, "Управление профилем дашборда отключено")
+        expected = os.environ["DASHBOARD_INTERNAL_SECRET"].encode()
+        supplied = request.headers.get("x-dashboard-secret", "").encode()
+        actor = request.headers.get("x-authenticated-user", "")
+        if not actor or actor in {"auth-disabled", "yandex-user"} or not hmac.compare_digest(expected, supplied):
+            return _error(403, "Требуется подтверждённая сессия пользователя")
+        if not _origin_valid(request.headers.get("Origin"), request.headers.get("Host", "")):
+            return _error(403, "Origin не соответствует адресу сервера")
+        try:
+            payload = _parse_body(body, 8192)
+        except (ValueError, UnicodeError):
+            return _error(400, "Некорректные параметры профиля")
+        action = route.removeprefix("/api/dashboard-classifications/")
+        if action.startswith("employee-card-"):
+            if not card_editor_enabled():
+                return _error(404, "Управление карточками сотрудников отключено")
+            return await run_in_threadpool(handle_employee_card, action.removeprefix("employee-card-"), actor,
+                                           payload, ONTOLOGY_DIR)
+        return await run_in_threadpool(handle_dashboard_editor, action, actor, payload, ONTOLOGY_DIR)
     if request.method in {"POST", "PUT", "DELETE"} and route != "/api/ontologies/class-statistics":
         denied = _check_admin(request)
         if denied:
@@ -122,7 +146,9 @@ async def ontology_api(path: str, request: Request):
                 return {key: config[key] for key in ("enabled", "model", "allowed_actions")}
             if route == "/api/ontologies":
                 list_quarantine(ONTOLOGY_DIR)
-                return {"ontologies": list_ontologies(ONTOLOGY_DIR), "admin_enabled": bool(os.environ.get("ONTOLOGY_ADMIN_TOKEN"))}
+                return {"ontologies": list_ontologies(ONTOLOGY_DIR), "admin_enabled": bool(os.environ.get("ONTOLOGY_ADMIN_TOKEN")),
+                        "dashboard_releases_enabled": editor_enabled(),
+                        "employee_card_releases_enabled": editor_enabled() and card_editor_enabled()}
             if route == "/api/ontologies/quarantine":
                 return {"items": list_quarantine(ONTOLOGY_DIR)}
             if route == "/api/ontology-assistant/version":

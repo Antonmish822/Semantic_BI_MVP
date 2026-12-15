@@ -1,0 +1,44 @@
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix card: <urn:crm-pulse:employee-card:> .
+@prefix def: <urn:crm-pulse:dashboard-class:> .
+
+<urn:bitrix24:ontology:dashboard-employee-shulgin>
+    a owl:Ontology .
+
+def:ShulginCard
+    a card:EmployeeCard ;
+    rdfs:label "Активности по лидам Шульгина"@ru ;
+    card:employeeLastName "Шульгин" ;
+    card:source def:ShulginActivitiesQuery ;
+    card:blocks (def:ShulginActivitiesTable) .
+
+def:ShulginActivitiesQuery
+    a card:PublishedQuerySource ;
+    card:queryId "4cf6f1e527ea430b84567e8c772a61af" .
+
+def:ShulginActivitiesTable
+    a card:Table ;
+    rdfs:label "Последние 10 активностей по лидам"@ru ;
+    card:columns (
+        [
+            card:column "activityDate" ;
+            rdfs:label "Дата активности"@ru
+        ]
+        [
+            card:column "subject" ;
+            rdfs:label "Тема активности"@ru
+        ]
+        [
+            card:column "leadTitle" ;
+            rdfs:label "Название лида"@ru
+        ]
+        [
+            card:column "activity" ;
+            rdfs:label "URI активности"@ru
+        ]
+        [
+            card:column "lead" ;
+            rdfs:label "URI лида"@ru
+        ]
+    ) .
