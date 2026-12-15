@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { formatDate } from './DealsDetails';
 import { ThemeSwitch } from './ThemeSwitch';
 
@@ -24,6 +24,15 @@ function NavLink({ href, label, icon, active }: { href: string; label: string; i
 }
 
 export function PageNav({ active, tool }: { active: string; tool?: 'ontology' | 'queries' }) {
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/auth/status', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(status => setAdmin(status?.authenticated === true && status?.role === 'admin'))
+      .catch(() => setAdmin(false));
+    return () => controller.abort();
+  }, []);
   return <aside className="app-sidebar">
     <div className="sidebar-brand" aria-hidden="true">
       <span className="sidebar-mark">P</span><span>Semantix</span>
@@ -31,6 +40,7 @@ export function PageNav({ active, tool }: { active: string; tool?: 'ontology' | 
     <nav className="sidebar-nav" aria-label="Страницы дашборда">
       {pages.map(([href, label, icon]) =>
         <NavLink key={href} href={href} label={label} icon={icon} active={href === active}/>)}
+      {admin && <NavLink href="/admin" label="Администрирование" icon="M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM9 12l2 2 4-5" active={active === '/admin'}/>}
     </nav>
     {tool && <nav className="sidebar-nav sidebar-tools" aria-label="Инструменты">
       {tools.map(([id, label, icon]) =>
@@ -40,7 +50,7 @@ export function PageNav({ active, tool }: { active: string; tool?: 'ontology' | 
   </aside>;
 }
 
-export function DashboardHeader({ title, children }: { title: string; children: ReactNode }) {
+export function DashboardHeader({ title, children }: { title: string; children?: ReactNode }) {
   return <header className="topbar">
     <div className="brand">
       <div className="brand-mark" aria-hidden="true">P</div>

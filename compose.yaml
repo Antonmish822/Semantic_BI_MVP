@@ -18,7 +18,6 @@ services:
       AUTH_SERVICE_URL: http://auth-service:8092
       ANALYTICS_SERVICE_URL: http://analytics-service:8093
       ONTOLOGY_SERVICE_URL: http://ontology-service:8094
-      AUTH_INTERNAL_SECRET: ${AUTH_INTERNAL_SECRET:-local-auth-disabled-secret}
       ONTOLOGY_ADMIN_TOKEN: ""
       EMPLOYEE_CARD_INTERNAL_SECRET: ""
       EMPLOYEE_CARD_MCP_SECRET: ""
@@ -64,7 +63,6 @@ services:
       AUTH_HOST: 0.0.0.0
       AUTH_PORT: "8092"
       AUTH_REDIS_URL: redis://auth-redis:6379/0
-      AUTH_INTERNAL_SECRET: ${AUTH_INTERNAL_SECRET:-local-auth-disabled-secret}
       DASHBOARD_INTERNAL_SECRET: ""
       RDF_URL: ""
       RDF_USERNAME: ""
